@@ -2,6 +2,9 @@
 
 (() => {
   const STORAGE_KEY = "color-scheme";
+  const KPI_REFRESH_STORAGE_KEY = "kpi-refresh-interval-ms";
+  const DEFAULT_KPI_REFRESH_MS = 5000;
+  const VALID_KPI_REFRESH_MS = new Set([0, 5000, 10000]);
   const colorSchemeMql = window.matchMedia("(prefers-color-scheme: dark)");
   const EXAMPLE_URL_PLACEHOLDER = ["https:", "//api.example.com/v1/ping"].join("");
   const SENSITIVE_HEADER_NAMES = new Set([
@@ -62,6 +65,10 @@
     stopRequested: false,
     hadDisconnect: false,
     eventSource: null,
+    kpiRefreshIntervalMs: DEFAULT_KPI_REFRESH_MS,
+    hasRenderedCadencedKpiSample: false,
+    lastCadencedKpiElapsedMs: null,
+    lastCadencedKpiSnap: null,
     presets: [],
     recent: [],
     selectedPresetId: null,
@@ -126,6 +133,7 @@
     connectionBanner: document.getElementById("connection-banner"),
     kpiWindowRps: document.getElementById("kpi-window-rps"),
     kpiAvgRps: document.getElementById("kpi-avg-rps"),
+    kpiThroughputCadence: document.getElementById("kpi-throughput-cadence"),
     kpiActiveVus: document.getElementById("kpi-active-vus"),
     kpiRampUp: document.getElementById("kpi-ramp-up"),
     kpiTotalReqs: document.getElementById("kpi-total-reqs"),
@@ -134,6 +142,8 @@
     kpiErrorRate: document.getElementById("kpi-error-rate"),
     kpiLatencySummary: document.getElementById("kpi-latency-summary"),
     kpiLatencyMax: document.getElementById("kpi-latency-max"),
+    kpiLatencyCadence: document.getElementById("kpi-latency-cadence"),
+    kpiRefreshRadios: Array.from(document.querySelectorAll('input[name="kpi-refresh-rate"]')),
     kpiTransferRate: document.getElementById("kpi-transfer-rate"),
     kpiTimeout: document.getElementById("kpi-timeout"),
     finalSummaryPanel: document.getElementById("final-summary-panel"),
@@ -398,6 +408,91 @@
       if (event.key === STORAGE_KEY || event.key === null) {
         applyMetaScheme(readStoredScheme() ?? "light dark");
         drawAllCharts();
+      }
+    });
+  }
+
+  function readStoredKpiRefreshMs() {
+    try {
+      const raw = localStorage.getItem(KPI_REFRESH_STORAGE_KEY);
+      if (raw === null) return DEFAULT_KPI_REFRESH_MS;
+      const parsed = Number(raw);
+      return VALID_KPI_REFRESH_MS.has(parsed) ? parsed : DEFAULT_KPI_REFRESH_MS;
+    } catch (_) {
+      return DEFAULT_KPI_REFRESH_MS;
+    }
+  }
+
+  function writeStoredKpiRefreshMs(ms) {
+    try {
+      localStorage.setItem(KPI_REFRESH_STORAGE_KEY, String(ms));
+    } catch (_) {}
+  }
+
+  function formatKpiCadenceLabel(ms) {
+    if (ms === 0) return "Live";
+    if (ms === 10000) return "10s";
+    return "5s";
+  }
+
+  function formatKpiCadenceAnnouncement(ms) {
+    if (ms === 0) {
+      return "Live Throughput and Window Latency refresh set to Live.";
+    }
+    if (ms === 10000) {
+      return "Live Throughput and Window Latency refresh set to 10 seconds.";
+    }
+    return "Live Throughput and Window Latency refresh set to 5 seconds.";
+  }
+
+  function syncKpiRefreshUi() {
+    const label = formatKpiCadenceLabel(state.kpiRefreshIntervalMs);
+    for (const radio of els.kpiRefreshRadios) {
+      radio.checked = Number(radio.value) === state.kpiRefreshIntervalMs;
+    }
+    if (els.kpiThroughputCadence) {
+      els.kpiThroughputCadence.textContent = label;
+    }
+    if (els.kpiLatencyCadence) {
+      els.kpiLatencyCadence.textContent = label;
+    }
+  }
+
+  function setKpiRefreshIntervalMs(ms, { persist = true, announce = false } = {}) {
+    const normalized = VALID_KPI_REFRESH_MS.has(ms) ? ms : DEFAULT_KPI_REFRESH_MS;
+    state.kpiRefreshIntervalMs = normalized;
+    if (persist) {
+      writeStoredKpiRefreshMs(normalized);
+    }
+    syncKpiRefreshUi();
+
+    if (announce && els.formLiveAnnouncer) {
+      els.formLiveAnnouncer.textContent = formatKpiCadenceAnnouncement(normalized);
+    }
+
+    const latest = state.snapshots[state.snapshots.length - 1];
+    if (latest) {
+      updateCadencedKpis(latest, true);
+    }
+  }
+
+  function initKpiRefreshControls() {
+    state.kpiRefreshIntervalMs = readStoredKpiRefreshMs();
+    syncKpiRefreshUi();
+
+    for (const radio of els.kpiRefreshRadios) {
+      radio.addEventListener("change", () => {
+        if (!radio.checked) return;
+        setKpiRefreshIntervalMs(Number(radio.value), { persist: true, announce: true });
+      });
+    }
+
+    window.addEventListener("storage", (event) => {
+      if (event.key === KPI_REFRESH_STORAGE_KEY || event.key === null) {
+        setKpiRefreshIntervalMs(readStoredKpiRefreshMs(), {
+          persist: false,
+          announce: false,
+        });
       }
     });
   }
@@ -717,6 +812,9 @@
     state.finalStats = null;
     state.completed = false;
     state.stopRequested = false;
+    state.hasRenderedCadencedKpiSample = false;
+    state.lastCadencedKpiElapsedMs = null;
+    state.lastCadencedKpiSnap = null;
 
     els.kpiWindowRps.textContent = "0.0 req/s";
     els.kpiAvgRps.textContent = "Avg: 0.0 req/s";
@@ -740,12 +838,65 @@
     drawAllCharts();
   }
 
-  function updateKpisFromSnapshot(snap) {
+  function updateCadencedKpis(snap, force = false) {
+    if (!snap) return;
+
+    const snapElapsedMs = Number.isFinite(snap.elapsed_secs)
+      ? snap.elapsed_secs * 1000
+      : Number(snap.timestamp_ms || 0);
+    const elapsedDeltaMs =
+      state.lastCadencedKpiElapsedMs === null
+        ? Infinity
+        : snapElapsedMs - state.lastCadencedKpiElapsedMs;
+    const shouldUpdate =
+      force ||
+      state.kpiRefreshIntervalMs === 0 ||
+      !state.hasRenderedCadencedKpiSample ||
+      elapsedDeltaMs < 0 ||
+      elapsedDeltaMs >= state.kpiRefreshIntervalMs - 20;
+
+    if (!shouldUpdate) {
+      return;
+    }
+
+    let displayRps = Number(snap.window_rps || 0);
+    if (
+      !force &&
+      state.kpiRefreshIntervalMs > 0 &&
+      state.lastCadencedKpiSnap &&
+      Number.isFinite(snap.elapsed_secs) &&
+      Number.isFinite(state.lastCadencedKpiSnap.elapsed_secs) &&
+      snap.elapsed_secs > state.lastCadencedKpiSnap.elapsed_secs &&
+      snap.total_requests >= state.lastCadencedKpiSnap.total_requests
+    ) {
+      const deltaReqs = snap.total_requests - state.lastCadencedKpiSnap.total_requests;
+      const deltaSecs = snap.elapsed_secs - state.lastCadencedKpiSnap.elapsed_secs;
+      if (deltaSecs > 0) {
+        displayRps = deltaReqs / deltaSecs;
+      }
+    }
+
+    els.kpiWindowRps.textContent = `${displayRps.toFixed(1)} req/s`;
+    if (state.completed && state.finalStats) {
+      els.kpiAvgRps.textContent = `Final Avg: ${state.finalStats.requests_per_sec.toFixed(1)} req/s`;
+    } else {
+      els.kpiAvgRps.textContent = `Avg: ${Number(snap.avg_rps || 0).toFixed(1)} req/s`;
+    }
+
+    const w = snap.window_latency_ms || { p50: 0, p95: 0, p99: 0, max: 0 };
+    els.kpiLatencySummary.textContent = `${w.p50.toFixed(2)} / ${w.p95.toFixed(2)} / ${w.p99.toFixed(2)} ms`;
+    els.kpiLatencyMax.textContent = `Window Max: ${w.max.toFixed(2)} ms`;
+
+    state.hasRenderedCadencedKpiSample = true;
+    state.lastCadencedKpiElapsedMs = snapElapsedMs;
+    state.lastCadencedKpiSnap = snap;
+  }
+
+  function updateKpisFromSnapshot(snap, options = {}) {
     const targetConcurrency = state.meta ? state.meta.concurrency : snap.active_workers;
     const durationSecs = snap.duration_secs || (state.meta ? state.meta.duration_secs : 0);
 
-    els.kpiWindowRps.textContent = `${snap.window_rps.toFixed(1)} req/s`;
-    els.kpiAvgRps.textContent = `Avg: ${snap.avg_rps.toFixed(1)} req/s`;
+    updateCadencedKpis(snap, Boolean(options.forceCadenced));
     els.kpiActiveVus.textContent = `${snap.active_workers} / ${targetConcurrency}`;
     els.kpiTotalReqs.textContent = formatNumber(snap.total_requests);
     els.kpiTotalBytes.textContent = `Transferred: ${formatBytes(snap.total_bytes)}`;
@@ -758,9 +909,6 @@
     els.kpiSuccessRate.textContent = `${successPct.toFixed(2)}%`;
     els.kpiErrorRate.textContent = `Errors: ${formatNumber(totalErrors)} (${errorPct.toFixed(2)}%)`;
 
-    const w = snap.window_latency_ms;
-    els.kpiLatencySummary.textContent = `${w.p50.toFixed(2)} / ${w.p95.toFixed(2)} / ${w.p99.toFixed(2)} ms`;
-    els.kpiLatencyMax.textContent = `Window Max: ${w.max.toFixed(2)} ms`;
     els.kpiTransferRate.textContent = formatRate(snap.bytes_per_sec);
 
     els.timerElapsed.textContent = formatSeconds(snap.elapsed_secs);
@@ -879,6 +1027,15 @@
       els.stopRunBtn.textContent = "Completed";
     }
 
+    const latestSnap = state.snapshots[state.snapshots.length - 1];
+    if (latestSnap) {
+      updateCadencedKpis(latestSnap, true);
+    } else if (stats.latencies) {
+      els.kpiWindowRps.textContent = `${stats.requests_per_sec.toFixed(1)} req/s`;
+      els.kpiLatencySummary.textContent = `${stats.latencies.p50_ms.toFixed(2)} / ${stats.latencies.p95_ms.toFixed(2)} / ${stats.latencies.p99_ms.toFixed(2)} ms`;
+      els.kpiLatencyMax.textContent = `Window Max: ${stats.latencies.max_ms.toFixed(2)} ms`;
+    }
+
     els.kpiAvgRps.textContent = `Final Avg: ${stats.requests_per_sec.toFixed(1)} req/s`;
     els.kpiTotalReqs.textContent = formatNumber(stats.total_requests);
     els.kpiTotalBytes.textContent = `Transferred: ${formatBytes(stats.total_bytes)}`;
@@ -959,7 +1116,7 @@
     }
     const latest = state.snapshots[state.snapshots.length - 1];
     if (latest) {
-      updateKpisFromSnapshot(latest);
+      updateKpisFromSnapshot(latest, { forceCadenced: true });
     }
     if (!state.paused) {
       drawAllCharts();
@@ -979,7 +1136,7 @@
     if (state.snapshots.length > 3600) {
       state.snapshots.shift();
     }
-    updateKpisFromSnapshot(snap);
+    updateKpisFromSnapshot(snap, { forceCadenced: false });
     if (!state.paused) {
       state.renderedSnapshots = state.snapshots.slice();
       drawAllCharts();
@@ -5320,6 +5477,7 @@
 
   async function boot() {
     initThemeControls();
+    initKpiRefreshControls();
     initButtons();
     initAboutModal();
     initCharts();

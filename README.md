@@ -258,7 +258,7 @@ rusty-loader --ui-serve --gui-open
 
 - **Configuration Builder & Presets:** Configure target URL, HTTP method, concurrency, duration, ramp-up, timeout, repeatable headers (with masked sensitive values), and inline/file payloads via a native macOS file picker. Save and select reusable presets or recent runs stored with `0600` permissions at `~/Library/Application Support/rusty-loader/presets.json` (overridable via `RUSTY_LOADER_CONFIG_DIR`).
 - **Sequence Studio (Ordered Multi-Step API Sequences):** Switch from **Live Monitor** to the full-width **Sequence Studio** screen in the top bar (or click **Convert to Multi-Step Sequence…**) to build, reorder, review, dry-run (1 VU with secret redaction), import/export JSON, and benchmark stacked user journeys (`Login` → `Create` → `Checkout`).
-- **Multi-Run Telemetry & Comparison:** Start and gracefully stop sequential runs (`Cmd+Enter` / `Cmd+.`) while streaming real-time KPIs, Canvas 2D charts (throughput/VUs, windowed HDR latency percentiles, status/error classes), per-step & journey completion tables, cumulative HDR summaries, native JSON/CSV/PDF report saving, and two-run delta comparisons.
+- **Multi-Run Telemetry & Comparison:** Start and gracefully stop sequential runs (`Cmd+Enter` / `Cmd+.`) while streaming real-time KPIs, Canvas 2D charts (throughput/VUs, windowed HDR latency percentiles, status/error classes), per-step & journey completion tables, cumulative HDR summaries, native JSON/CSV/PDF report saving, and two-run delta comparisons. Use the **KPI Refresh** selector (**Live** / **5s** / **10s**, persisted in `localStorage`) above the KPI cards to control how often **Live Throughput** and **Window Latency (p50 / p95 / p99)** update without altering `250ms` chart or export fidelity.
 
 ---
 
