@@ -171,6 +171,12 @@ async fn test_gui_static_assets_and_meta_header_redaction() {
     assert!(html.contains(r#"href="data:image/svg+xml;base64,"#));
     assert!(html.contains(r#"id="rl-brand-mark""#));
     assert!(html.contains(r##"href="#rl-brand-mark""##));
+    assert!(html.contains(r#"name="kpi-refresh-rate""#));
+    assert!(html.contains(r#"id="kpi-refresh-live""#));
+    assert!(html.contains(r#"id="kpi-refresh-5s""#));
+    assert!(html.contains(r#"id="kpi-refresh-10s""#));
+    assert!(html.contains(r#"id="kpi-throughput-cadence""#));
+    assert!(html.contains(r#"id="kpi-latency-cadence""#));
     assert!(!html.contains("https://"));
     assert!(!html.contains("http://"));
 
@@ -182,6 +188,8 @@ async fn test_gui_static_assets_and_meta_header_redaction() {
     assert_eq!(css_resp.status(), StatusCode::OK);
     let css = css_resp.text().await.unwrap();
     assert!(css.contains("color-scheme: light dark;"));
+    assert!(css.contains(".kpi-refresh-control"));
+    assert!(css.contains(".kpi-cadence-pill"));
     assert!(!css.contains("https://"));
 
     let js_resp = client
@@ -193,6 +201,8 @@ async fn test_gui_static_assets_and_meta_header_redaction() {
     let js = js_resp.text().await.unwrap();
     assert!(js.contains("/api/stream"));
     assert!(js.contains("/api/stop"));
+    assert!(js.contains("kpi-refresh-interval-ms"));
+    assert!(js.contains("initKpiRefreshControls"));
     assert!(!js.contains("https://"));
 
     // 2. /api/meta must redact sensitive headers and URL userinfo

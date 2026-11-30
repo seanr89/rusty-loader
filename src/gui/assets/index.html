@@ -381,9 +381,26 @@
       </aside>
 
       <main class="dashboard-main">
+        <div class="kpi-toolbar">
+          <div class="kpi-refresh-control" role="radiogroup" aria-labelledby="kpi-refresh-label">
+            <span id="kpi-refresh-label" class="kpi-refresh-label">KPI Refresh</span>
+            <div class="kpi-refresh-group">
+              <input type="radio" class="sr-only kpi-refresh-input" name="kpi-refresh-rate" id="kpi-refresh-live" value="0">
+              <label class="kpi-refresh-option" for="kpi-refresh-live">Live</label>
+              <input type="radio" class="sr-only kpi-refresh-input" name="kpi-refresh-rate" id="kpi-refresh-5s" value="5000" checked>
+              <label class="kpi-refresh-option" for="kpi-refresh-5s">5s</label>
+              <input type="radio" class="sr-only kpi-refresh-input" name="kpi-refresh-rate" id="kpi-refresh-10s" value="10000">
+              <label class="kpi-refresh-option" for="kpi-refresh-10s">10s</label>
+            </div>
+          </div>
+        </div>
+
         <section class="kpi-grid" aria-label="Key Performance Indicators">
           <article class="kpi-card">
-            <header class="kpi-label">Live Throughput</header>
+            <header class="kpi-label">
+              <span>Live Throughput</span>
+              <span class="kpi-cadence-pill" id="kpi-throughput-cadence" title="Display refresh cadence">5s</span>
+            </header>
             <div class="kpi-value" id="kpi-window-rps">0.0 req/s</div>
             <footer class="kpi-sub" id="kpi-avg-rps">Avg: 0.0 req/s</footer>
           </article>
@@ -407,7 +424,10 @@
           </article>
 
           <article class="kpi-card">
-            <header class="kpi-label">Window Latency (p50 / p95 / p99)</header>
+            <header class="kpi-label">
+              <span>Window Latency (p50 / p95 / p99)</span>
+              <span class="kpi-cadence-pill" id="kpi-latency-cadence" title="Display refresh cadence">5s</span>
+            </header>
             <div class="kpi-value kpi-value-compact" id="kpi-latency-summary">0.00 / 0.00 / 0.00 ms</div>
             <footer class="kpi-sub" id="kpi-latency-max">Window Max: 0.00 ms</footer>
           </article>
