@@ -5,7 +5,7 @@ use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use axum::extract::State;
+use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -19,8 +19,11 @@ use tokio_util::sync::CancellationToken;
 use crate::changelog::{about_payload, changelog_payload, AboutPayload, ChangelogPayload};
 pub use crate::config::{is_sensitive_header, redact_headers, sanitize_url};
 use crate::config::BenchmarkConfig;
+use crate::gui::manager::RunManager;
 use crate::metrics::snapshot::{TelemetryHub, TelemetryPhase, TelemetrySnapshot};
 use crate::metrics::stats::{BenchmarkStats, LatencyDistribution, LiveCounters};
+use crate::presets::{PresetStore, PresetsPayload};
+use crate::reporter::ExportFormat;
 use crate::scenario::{RequestMode, ScenarioMetaSummary};
 
 const INDEX_HTML: &str = include_str!("assets/index.html");
@@ -35,6 +38,13 @@ pub struct AppState {
     pub counters: Arc<LiveCounters>,
     pub cancel_token: CancellationToken,
     pub started_at: Instant,
+    pub presets: Option<Arc<PresetStore>>,
+    pub run_history: Option<Arc<RunManager>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CliRunIdQuery {
+    run_id: Option<String>,
 }
 
 /// Operating mode of the embedded GUI server.
@@ -83,6 +93,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/about", get(get_about))
         .route("/api/changelog", get(get_changelog))
         .route("/api/history", get(get_history))
+        .route("/api/runs", get(get_runs))
+        .route("/api/runs/{id}", get(get_run_detail))
+        .route("/api/presets", get(get_presets))
         .route("/api/stream", get(stream_telemetry))
         .route("/api/stop", post(post_stop))
         .route("/api/export/json", get(export_json))
@@ -204,6 +217,39 @@ async fn get_history(State(state): State<AppState>) -> Json<Vec<TelemetrySnapsho
     Json(snapshots)
 }
 
+async fn get_runs(State(state): State<AppState>) -> Response {
+    let runs = state
+        .run_history
+        .as_ref()
+        .map(|mgr| mgr.list_runs())
+        .unwrap_or_default();
+    Json(runs).into_response()
+}
+
+async fn get_run_detail(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    let record = state
+        .run_history
+        .as_ref()
+        .and_then(|mgr| mgr.get_run(&id));
+    match record {
+        Some(rec) => Json(rec).into_response(),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": format!("run '{id}' not found") })),
+        )
+            .into_response(),
+    }
+}
+
+async fn get_presets(State(state): State<AppState>) -> Json<PresetsPayload> {
+    let payload = state
+        .presets
+        .as_ref()
+        .map(|store| store.list_redacted())
+        .unwrap_or_default();
+    Json(payload)
+}
+
 async fn post_stop(State(state): State<AppState>) -> Json<serde_json::Value> {
     state.hub.mark_draining();
     state.cancel_token.cancel();
@@ -256,19 +302,49 @@ fn export_report_from_state(state: &AppState) -> crate::reporter::ExportReport {
     crate::reporter::ExportReport::from_config_redacted(&state.config, &stats, snapshots, None)
 }
 
-async fn export_json(State(state): State<AppState>) -> Response {
-    let report = export_report_from_state(&state);
-    render_export_download(&report, crate::reporter::ExportFormat::Json)
+fn export_for_cli_query(
+    state: &AppState,
+    run_id: Option<&str>,
+    format: ExportFormat,
+) -> Response {
+    if let Some(target_id) = run_id {
+        let Some(report) = state
+            .run_history
+            .as_ref()
+            .and_then(|mgr| mgr.export_report_data(Some(target_id)))
+        else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({ "error": "no benchmark report available to export" })),
+            )
+                .into_response();
+        };
+        return render_export_download(&report, format);
+    }
+
+    let report = export_report_from_state(state);
+    render_export_download(&report, format)
 }
 
-async fn export_csv(State(state): State<AppState>) -> Response {
-    let report = export_report_from_state(&state);
-    render_export_download(&report, crate::reporter::ExportFormat::Csv)
+async fn export_json(
+    State(state): State<AppState>,
+    Query(query): Query<CliRunIdQuery>,
+) -> Response {
+    export_for_cli_query(&state, query.run_id.as_deref(), ExportFormat::Json)
 }
 
-async fn export_pdf(State(state): State<AppState>) -> Response {
-    let report = export_report_from_state(&state);
-    render_export_download(&report, crate::reporter::ExportFormat::Pdf)
+async fn export_csv(
+    State(state): State<AppState>,
+    Query(query): Query<CliRunIdQuery>,
+) -> Response {
+    export_for_cli_query(&state, query.run_id.as_deref(), ExportFormat::Csv)
+}
+
+async fn export_pdf(
+    State(state): State<AppState>,
+    Query(query): Query<CliRunIdQuery>,
+) -> Response {
+    export_for_cli_query(&state, query.run_id.as_deref(), ExportFormat::Pdf)
 }
 
 fn build_partial_stats(state: &AppState) -> BenchmarkStats {

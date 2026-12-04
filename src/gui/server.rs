@@ -67,6 +67,28 @@ pub async fn start_gui_server(
     counters: Arc<LiveCounters>,
     benchmark_cancel_token: CancellationToken,
 ) -> Result<GuiServerHandle> {
+    start_gui_server_with_stores(
+        config,
+        gui_config,
+        hub,
+        counters,
+        benchmark_cancel_token,
+        None,
+        None,
+    )
+    .await
+}
+
+/// Starts the embedded Axum web dashboard server with optional read-only preset and run history stores.
+pub async fn start_gui_server_with_stores(
+    config: Arc<BenchmarkConfig>,
+    gui_config: &GuiConfig,
+    hub: Arc<TelemetryHub>,
+    counters: Arc<LiveCounters>,
+    benchmark_cancel_token: CancellationToken,
+    presets: Option<Arc<PresetStore>>,
+    run_history: Option<Arc<RunManager>>,
+) -> Result<GuiServerHandle> {
     let bind_addr = gui_config.socket_addr();
     let listener = TcpListener::bind(bind_addr)
         .await
@@ -81,6 +103,8 @@ pub async fn start_gui_server(
         counters,
         cancel_token: benchmark_cancel_token,
         started_at: Instant::now(),
+        presets,
+        run_history,
     };
     let router = build_router(state);
 

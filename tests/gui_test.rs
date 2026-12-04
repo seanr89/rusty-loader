@@ -7,11 +7,20 @@ use std::time::{Duration, Instant};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Method, StatusCode, Url};
 use rusty_loader::changelog::{AboutPayload, ChangelogPayload, APP_NAME, APP_VERSION};
-use rusty_loader::config::{BenchmarkConfig, GuiConfig};
+use rusty_loader::cli::HttpMethod;
+use rusty_loader::config::{BenchmarkConfig, BenchmarkConfigInput, GuiConfig, HeaderEntry};
 use rusty_loader::engine::TestController;
-use rusty_loader::gui::{start_gui_server, MetaResponse};
-use rusty_loader::metrics::{BenchmarkStats, LiveCounters, TelemetryHub, TelemetrySnapshot};
+use rusty_loader::gui::{
+    meta_from_config, start_gui_server, start_gui_server_with_stores, CompletedRunRecord,
+    CompletedRunSummary, GuiMode, MetaResponse, RunManager,
+};
+use rusty_loader::metrics::{
+    BenchmarkStats, LatencyDistribution, LiveCounters, TelemetryHub, TelemetryPhase,
+    TelemetrySnapshot,
+};
+use rusty_loader::presets::{PresetStore, PresetUpsertRequest, PresetsPayload};
 use rusty_loader::reporter::JsonReport;
+use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -177,6 +186,12 @@ async fn test_gui_static_assets_and_meta_header_redaction() {
     assert!(html.contains(r#"id="kpi-refresh-10s""#));
     assert!(html.contains(r#"id="kpi-throughput-cadence""#));
     assert!(html.contains(r#"id="kpi-latency-cadence""#));
+    assert!(html.contains(r#"id="nav-history-configs""#));
+    assert!(html.contains(r#"id="history-configs-view""#));
+    assert!(html.contains(r#"id="clear-view-btn""#));
+    assert!(html.contains(r#"id="history-clear-runs-btn""#));
+    assert!(html.contains(r#"id="history-clear-recent-btn""#));
+    assert!(html.contains(r#"id="history-configs-body""#));
     assert!(!html.contains("https://"));
     assert!(!html.contains("http://"));
 
@@ -190,7 +205,10 @@ async fn test_gui_static_assets_and_meta_header_redaction() {
     assert!(css.contains("color-scheme: light dark;"));
     assert!(css.contains(".kpi-refresh-control"));
     assert!(css.contains(".kpi-cadence-pill"));
+    assert!(css.contains(".history-configs-view"));
+    assert!(css.contains(".badge-stopped"));
     assert!(!css.contains("https://"));
+    assert!(!css.contains("http://"));
 
     let js_resp = client
         .get(format!("{base_url}/assets/app.js"))
@@ -201,9 +219,15 @@ async fn test_gui_static_assets_and_meta_header_redaction() {
     let js = js_resp.text().await.unwrap();
     assert!(js.contains("/api/stream"));
     assert!(js.contains("/api/stop"));
+    assert!(js.contains("/api/presets/recent"));
     assert!(js.contains("kpi-refresh-interval-ms"));
     assert!(js.contains("initKpiRefreshControls"));
+    assert!(js.contains("clearMonitorView"));
+    assert!(js.contains("deleteRunById"));
+    assert!(js.contains("clearAllRunHistory"));
+    assert!(!js.contains("window.confirm("));
     assert!(!js.contains("https://"));
+    assert!(!js.contains("http://"));
 
     // 2. /api/meta must redact sensitive headers and URL userinfo
     let meta_resp = client
@@ -547,6 +571,141 @@ async fn test_gui_stop_endpoint_cancels_benchmark_gracefully() {
         .expect("SSE stream should emit complete event on stop");
     let streamed_stats: BenchmarkStats = serde_json::from_str(complete_payload).unwrap();
     assert_stats_match(&streamed_stats, &stats);
+
+    server_handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn test_gui_cli_mode_with_stores_serves_redacted_presets_and_runs() {
+    let dir = TempDir::new().expect("temp dir");
+    let presets = Arc::new(PresetStore::load_from_dir(dir.path().to_path_buf()).unwrap());
+    let run_history = Arc::new(RunManager::load_from_dir(dir.path().to_path_buf()).unwrap());
+
+    let secret_input = BenchmarkConfigInput {
+        url: "https://svc:cli-secret@api.example.com/v1/health".to_string(),
+        method: HttpMethod::Post,
+        concurrency: 20,
+        duration: "10s".to_string(),
+        headers: vec![HeaderEntry {
+            name: "Authorization".to_string(),
+            value: "Bearer super-secret-preset-token".to_string(),
+            enabled: true,
+        }],
+        ..Default::default()
+    };
+    presets
+        .create(PresetUpsertRequest {
+            name: "CLI Preset".to_string(),
+            description: None,
+            config: secret_input.clone(),
+        })
+        .unwrap();
+
+    let runtime_cfg = BenchmarkConfig {
+        url: Url::parse("https://svc:cli-secret@api.example.com/v1/health").unwrap(),
+        concurrency: 20,
+        duration: Duration::from_secs(10),
+        method: Method::POST,
+        headers: HeaderMap::new(),
+        body: None,
+        timeout: Duration::from_secs(2),
+        ramp_up: Duration::ZERO,
+        output_json: None,
+        output_csv: None,
+        output_pdf: None,
+        scenario: None,
+    };
+    let archived_id = "cli-archived-1".to_string();
+    run_history.record_completed_run(CompletedRunRecord {
+        run_id: archived_id.clone(),
+        timestamp: "2026-12-04T12:00:00Z".to_string(),
+        preset_name: Some("CLI Preset".to_string()),
+        meta: meta_from_config(
+            &runtime_cfg,
+            TelemetryPhase::Completed,
+            GuiMode::Cli,
+            Some(archived_id.clone()),
+            Some("CLI Preset".to_string()),
+            None,
+        ),
+        stats: Some(BenchmarkStats {
+            total_duration_secs: 10.0,
+            total_requests: 1000,
+            successful_requests: 1000,
+            client_errors: 0,
+            server_errors: 0,
+            other_statuses: 0,
+            transport_errors: 0,
+            requests_per_sec: 100.0,
+            total_bytes: 50_000,
+            bytes_per_sec: 5_000.0,
+            latencies: LatencyDistribution::default(),
+            status_distribution: Default::default(),
+            error_breakdown: Default::default(),
+            scenario_stats: None,
+        }),
+        snapshots: Vec::new(),
+        error_message: None,
+        config_redacted: secret_input,
+    });
+
+    let hub = Arc::new(TelemetryHub::new(runtime_cfg.duration, runtime_cfg.ramp_up));
+    let server_handle = start_gui_server_with_stores(
+        Arc::new(runtime_cfg),
+        &ephemeral_gui_config(),
+        hub,
+        Arc::new(LiveCounters::new()),
+        CancellationToken::new(),
+        Some(presets),
+        Some(run_history),
+    )
+    .await
+    .expect("CLI GUI server with stores should start");
+
+    let base_url = server_handle.url();
+    let client = local_http_client();
+
+    let presets_payload: PresetsPayload = client
+        .get(format!("{base_url}/api/presets"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(presets_payload.presets.len(), 1);
+    assert!(!presets_payload.presets[0].config.url.contains("cli-secret"));
+    assert_eq!(
+        presets_payload.presets[0].config.headers[0].value,
+        "[REDACTED]"
+    );
+
+    let runs: Vec<CompletedRunSummary> = client
+        .get(format!("{base_url}/api/runs"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].run_id, archived_id);
+
+    let export_resp = client
+        .get(format!("{base_url}/api/export/json?run_id={archived_id}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(export_resp.status(), StatusCode::OK);
+    let report: JsonReport = export_resp.json().await.unwrap();
+    assert_eq!(report.stats.total_requests, 1000);
+
+    let missing_export = client
+        .get(format!("{base_url}/api/export/json?run_id=unknown-id"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing_export.status(), StatusCode::NOT_FOUND);
 
     server_handle.shutdown().await;
 }

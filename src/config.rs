@@ -14,8 +14,8 @@ use thiserror::Error;
 use crate::cli::{parse_duration, parse_header, parse_timeout, Cli, HttpMethod};
 use crate::os::OsLimits;
 use crate::scenario::{
-    compile_scenario, validate_scenario, CompiledScenario, RequestMode, ScenarioConfigInput,
-    ScenarioMetaSummary, ScenarioReviewReport,
+    compile_scenario, redact_scenario_input, validate_scenario, CompiledScenario, RequestMode,
+    ScenarioConfigInput, ScenarioMetaSummary, ScenarioReviewReport,
 };
 
 /// Errors that can occur when validating and constructing [`BenchmarkConfig`].
@@ -456,6 +456,23 @@ pub fn redact_headers(headers: &HeaderMap) -> HashMap<String, String> {
         sanitized.insert(key, val);
     }
     sanitized
+}
+
+/// Redacts sensitive header values, embedded URL userinfo, and scenario inputs in a [`BenchmarkConfigInput`].
+pub fn redact_config_input(input: &BenchmarkConfigInput) -> BenchmarkConfigInput {
+    let mut redacted = input.clone();
+    if let Ok(parsed) = Url::parse(input.url.trim()) {
+        redacted.url = sanitize_url(&parsed);
+    }
+    for header in &mut redacted.headers {
+        if is_sensitive_header(&header.name) && !header.value.is_empty() {
+            header.value = REDACTED_VALUE.to_string();
+        }
+    }
+    if let Some(ref sc) = input.scenario {
+        redacted.scenario = Some(redact_scenario_input(sc));
+    }
+    redacted
 }
 
 fn read_body_file(raw_path: &str) -> Result<String, ConfigError> {

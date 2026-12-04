@@ -94,6 +94,14 @@
     dryRunBusy: false,
     runs: [],
     compareIds: [],
+    historyTab: "runs",
+    historyRunSearch: "",
+    historyStatusFilter: "all",
+    historyConfigSearch: "",
+    historyConfigKindFilter: "all",
+    confirmDeleteRunId: null,
+    confirmDeleteConfigKey: null,
+    promoteRecentId: null,
     hoverIndex: {
       throughput: null,
       latency: null,
@@ -205,14 +213,49 @@
     startRunBtn: document.getElementById("start-run-btn"),
     copyCliBtn: document.getElementById("copy-cli-btn"),
     cliPreviewBox: document.getElementById("cli-preview-box"),
-    runHistoryPanel: document.getElementById("run-history-panel"),
     runHistoryCount: document.getElementById("run-history-count"),
     runComparePanel: document.getElementById("run-compare-panel"),
     runHistoryBody: document.getElementById("run-history-body"),
     workspaceNav: document.getElementById("workspace-nav"),
     navLiveMonitor: document.getElementById("nav-live-monitor"),
     navSequenceStudio: document.getElementById("nav-sequence-studio"),
+    navHistoryConfigs: document.getElementById("nav-history-configs"),
+    navHistoryCount: document.getElementById("nav-history-count"),
     navStepCount: document.getElementById("nav-step-count"),
+    clearViewBtn: document.getElementById("clear-view-btn"),
+    historyConfigsView: document.getElementById("history-configs-view"),
+    historyReadonlyBanner: document.getElementById("history-readonly-banner"),
+    historySubTablist: document.getElementById("history-sub-tablist"),
+    historySubTabs: Array.from(document.querySelectorAll('[role="tab"][data-history-tab]')),
+    historyPanels: {
+      runs: document.getElementById("history-panel-runs"),
+      configs: document.getElementById("history-panel-configs"),
+    },
+    historyRunsTabCount: document.getElementById("history-runs-tab-count"),
+    historyConfigsTabCount: document.getElementById("history-configs-tab-count"),
+    historyRunSearch: document.getElementById("history-run-search"),
+    historyStatusFilter: document.getElementById("history-status-filter"),
+    historyRunsSummaryMeta: document.getElementById("history-runs-summary-meta"),
+    historyClearRunsBtn: document.getElementById("history-clear-runs-btn"),
+    historyClearRunsConfirm: document.getElementById("history-clear-runs-confirm"),
+    historyClearRunsConfirmText: document.getElementById("history-clear-runs-confirm-text"),
+    historyClearRunsConfirmBtn: document.getElementById("history-clear-runs-confirm-btn"),
+    historyClearRunsCancelBtn: document.getElementById("history-clear-runs-cancel-btn"),
+    historyConfigSearch: document.getElementById("history-config-search"),
+    historyConfigKindFilter: document.getElementById("history-config-kind-filter"),
+    historyConfigsSummaryMeta: document.getElementById("history-configs-summary-meta"),
+    historyClearRecentBtn: document.getElementById("history-clear-recent-btn"),
+    historyClearRecentConfirm: document.getElementById("history-clear-recent-confirm"),
+    historyClearRecentConfirmText: document.getElementById("history-clear-recent-confirm-text"),
+    historyClearRecentConfirmBtn: document.getElementById("history-clear-recent-confirm-btn"),
+    historyClearRecentCancelBtn: document.getElementById("history-clear-recent-cancel-btn"),
+    historySavePresetPanel: document.getElementById("history-save-preset-panel"),
+    historySavePresetName: document.getElementById("history-save-preset-name"),
+    historySavePresetDesc: document.getElementById("history-save-preset-desc"),
+    historySavePresetCommitBtn: document.getElementById("history-save-preset-commit-btn"),
+    historySavePresetCancelBtn: document.getElementById("history-save-preset-cancel-btn"),
+    historySavePresetError: document.getElementById("history-save-preset-error"),
+    historyConfigsBody: document.getElementById("history-configs-body"),
     sequenceSidebarSummary: document.getElementById("sequence-sidebar-summary"),
     sidebarSeqTitle: document.getElementById("sidebar-seq-title"),
     sidebarSeqStatus: document.getElementById("sidebar-seq-status"),
@@ -545,46 +588,101 @@
     els.connectionBanner.textContent = "";
   }
 
-  function setPhaseBadge(phase) {
-    if (!els.phaseBadge) return;
-    els.phaseBadge.className = "badge";
+  function announceStatus(message) {
+    if (els.formLiveAnnouncer) {
+      els.formLiveAnnouncer.textContent = message || "";
+    }
+  }
+
+  function sanitizeDisplayUrl(raw) {
+    const trimmed = String(raw || "").trim();
+    if (!trimmed) return "--";
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.username) parsed.username = "REDACTED";
+      if (parsed.password) parsed.password = "REDACTED";
+      return parsed.toString();
+    } catch (_) {
+      return trimmed;
+    }
+  }
+
+  function formatTimestampLocal(iso) {
+    if (!iso) return "--";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return String(iso);
+    return d.toLocaleString([], {
+      year: "numeric",
+      month: "short",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
+  }
+
+  function phaseLabel(phase) {
     switch (phase) {
       case "idle":
-        els.phaseBadge.textContent = "Idle";
-        els.phaseBadge.classList.add("badge-idle");
-        break;
+        return "Idle";
       case "ramping_up":
-        els.phaseBadge.textContent = "Ramping Up";
-        els.phaseBadge.classList.add("badge-ramping");
-        break;
+        return "Ramping Up";
       case "draining":
-        els.phaseBadge.textContent = "Draining";
-        els.phaseBadge.classList.add("badge-draining");
-        break;
+        return "Draining";
       case "completed":
-        els.phaseBadge.textContent = "Completed";
-        els.phaseBadge.classList.add("badge-completed");
-        break;
+        return "Completed";
+      case "stopped":
+        return "Stopped";
       case "failed":
-        els.phaseBadge.textContent = "Failed";
-        els.phaseBadge.classList.add("badge-failed");
-        break;
+        return "Failed";
       case "error":
-        els.phaseBadge.textContent = "Disconnected";
-        els.phaseBadge.classList.add("badge-error");
-        break;
+        return "Disconnected";
       default:
-        els.phaseBadge.textContent = "Running";
-        els.phaseBadge.classList.add("badge-running");
-        break;
+        return "Running";
     }
+  }
+
+  function phaseBadgeClass(phase) {
+    switch (phase) {
+      case "idle":
+        return "badge-idle";
+      case "ramping_up":
+        return "badge-ramping";
+      case "draining":
+        return "badge-draining";
+      case "completed":
+        return "badge-completed";
+      case "stopped":
+        return "badge-stopped";
+      case "failed":
+        return "badge-failed";
+      case "error":
+        return "badge-error";
+      default:
+        return "badge-running";
+    }
+  }
+
+  function setPhaseBadge(phase) {
+    if (!els.phaseBadge) return;
+    els.phaseBadge.className = `badge ${phaseBadgeClass(phase)}`;
+    els.phaseBadge.textContent = phaseLabel(phase);
   }
 
   function isActivePhase(phase) {
     return phase === "ramping_up" || phase === "running" || phase === "draining";
   }
 
+  function syncClearViewButton(phase) {
+    if (!els.clearViewBtn) return;
+    const running =
+      isActivePhase(phase) ||
+      (state.mode === "cli" && !state.completed && !state.viewingRunId && phase !== "idle");
+    els.clearViewBtn.disabled = running;
+  }
+
   function syncRunButtonsForPhase(phase) {
+    syncClearViewButton(phase);
     if (state.mode !== "interactive") return;
     const running = isActivePhase(phase);
     if (els.startRunBtn) {
@@ -604,9 +702,11 @@
             ? "Stop Run"
             : phase === "completed"
               ? "Completed"
-              : phase === "failed"
-                ? "Failed"
-                : "Stop Run";
+              : phase === "stopped"
+                ? "Stopped"
+                : phase === "failed"
+                  ? "Failed"
+                  : "Stop Run";
     }
     if (typeof toggleStudioReadOnly === "function") {
       toggleStudioReadOnly(running);
@@ -1013,10 +1113,11 @@
   }
 
   function applyFinalStats(stats) {
+    const finalPhase = state.meta?.phase === "stopped" ? "stopped" : "completed";
     state.completed = true;
     state.finalStats = stats;
-    setPhaseBadge("completed");
-    syncRunButtonsForPhase("completed");
+    setPhaseBadge(finalPhase);
+    syncRunButtonsForPhase(finalPhase);
 
     if (!state.viewingRunId) {
       hideBanner();
@@ -1024,7 +1125,7 @@
 
     if (state.mode === "cli" && els.stopRunBtn) {
       els.stopRunBtn.disabled = true;
-      els.stopRunBtn.textContent = "Completed";
+      els.stopRunBtn.textContent = finalPhase === "stopped" ? "Stopped" : "Completed";
     }
 
     const latestSnap = state.snapshots[state.snapshots.length - 1];
@@ -2202,6 +2303,8 @@
     state.presets = Array.isArray(payload.presets) ? payload.presets : [];
     state.recent = Array.isArray(payload.recent) ? payload.recent : [];
     renderPresetSelect();
+    renderHistoryConfigsTable();
+    updateHistoryNavCount();
   }
 
   async function fetchRunHistory() {
@@ -2209,26 +2312,100 @@
     if (!resp.ok) return;
     state.runs = await resp.json();
     renderRunHistoryTable();
+    updateHistoryNavCount();
+  }
+
+  function updateHistoryNavCount() {
+    const total = state.runs.length + state.presets.length + state.recent.length;
+    if (els.navHistoryCount) {
+      els.navHistoryCount.textContent = String(total);
+      els.navHistoryCount.hidden = total === 0;
+    }
+    if (els.runHistoryCount) {
+      els.runHistoryCount.textContent = `${state.runs.length} run${state.runs.length === 1 ? "" : "s"}`;
+    }
+    if (els.historyRunsTabCount) {
+      els.historyRunsTabCount.textContent = String(state.runs.length);
+    }
+    if (els.historyConfigsTabCount) {
+      els.historyConfigsTabCount.textContent = String(state.presets.length + state.recent.length);
+    }
+  }
+
+  function setHistoryTab(tab) {
+    const next = tab === "configs" ? "configs" : "runs";
+    state.historyTab = next;
+    for (const t of els.historySubTabs || []) {
+      const selected = t.dataset.historyTab === next;
+      t.setAttribute("aria-selected", selected ? "true" : "false");
+      t.tabIndex = selected ? 0 : -1;
+    }
+    if (els.historyPanels.runs) els.historyPanels.runs.hidden = next !== "runs";
+    if (els.historyPanels.configs) els.historyPanels.configs.hidden = next !== "configs";
+  }
+
+  function getFilteredRuns() {
+    const q = (state.historyRunSearch || "").trim().toLowerCase();
+    const statusFilter = state.historyStatusFilter || "all";
+    return state.runs.filter((run) => {
+      if (statusFilter !== "all" && run.phase !== statusFilter) {
+        return false;
+      }
+      if (!q) return true;
+      const haystack = [
+        run.url,
+        run.method,
+        run.preset_name,
+        run.error_message,
+        run.phase,
+        run.request_mode,
+      ]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
+      return haystack.includes(q);
+    });
   }
 
   function renderRunHistoryTable() {
-    if (!els.runHistoryBody || !els.runHistoryCount) return;
-    els.runHistoryCount.textContent = `${state.runs.length} run${state.runs.length === 1 ? "" : "s"}`;
+    if (!els.runHistoryBody) return;
     els.runHistoryBody.replaceChildren();
+    updateHistoryNavCount();
 
-    // Prune stale compare IDs
     const validIds = new Set(state.runs.map((r) => r.run_id));
     state.compareIds = state.compareIds.filter((id) => validIds.has(id));
+    if (state.confirmDeleteRunId && !validIds.has(state.confirmDeleteRunId)) {
+      state.confirmDeleteRunId = null;
+    }
 
-    if (state.runs.length === 0) {
+    const isInteractive = state.mode === "interactive";
+    if (els.historyClearRunsBtn) {
+      els.historyClearRunsBtn.hidden = !isInteractive;
+      els.historyClearRunsBtn.disabled = state.runs.length === 0;
+    }
+
+    const filtered = getFilteredRuns();
+    if (els.historyRunsSummaryMeta) {
+      els.historyRunsSummaryMeta.textContent =
+        filtered.length === state.runs.length
+          ? `${state.runs.length} run${state.runs.length === 1 ? "" : "s"}`
+          : `${filtered.length} of ${state.runs.length} runs`;
+    }
+
+    if (filtered.length === 0) {
       const tr = document.createElement("tr");
       const th = document.createElement("th");
       th.scope = "row";
       th.textContent = "--";
+      const tdStatus = document.createElement("td");
+      tdStatus.textContent = "--";
+      const tdTime = document.createElement("td");
+      tdTime.textContent = "--";
       const tdTarget = document.createElement("td");
-      tdTarget.textContent = "No runs recorded yet";
-      const tdVus = document.createElement("td");
-      tdVus.textContent = "--";
+      tdTarget.textContent =
+        state.runs.length === 0 ? "No runs recorded yet" : "No runs match current filter";
+      const tdLoad = document.createElement("td");
+      tdLoad.textContent = "--";
       const tdRps = document.createElement("td");
       tdRps.textContent = "--";
       const tdLat = document.createElement("td");
@@ -2237,13 +2414,13 @@
       tdErr.textContent = "--";
       const tdAct = document.createElement("td");
       tdAct.textContent = "--";
-      tr.append(th, tdTarget, tdVus, tdRps, tdLat, tdErr, tdAct);
+      tr.append(th, tdStatus, tdTime, tdTarget, tdLoad, tdRps, tdLat, tdErr, tdAct);
       els.runHistoryBody.appendChild(tr);
       renderCompareStrip();
       return;
     }
 
-    for (const run of state.runs) {
+    for (const run of filtered) {
       const tr = document.createElement("tr");
 
       const thCmp = document.createElement("th");
@@ -2251,6 +2428,7 @@
       const cb = document.createElement("input");
       cb.type = "checkbox";
       cb.checked = state.compareIds.includes(run.run_id);
+      cb.disabled = run.has_stats === false || run.phase === "failed";
       cb.setAttribute("aria-label", `Compare run ${run.url}`);
       cb.addEventListener("change", () => {
         if (cb.checked) {
@@ -2265,26 +2443,73 @@
       });
       thCmp.appendChild(cb);
 
+      const tdStatus = document.createElement("td");
+      const statusBadge = document.createElement("span");
+      statusBadge.className = `badge ${phaseBadgeClass(run.phase)}`;
+      statusBadge.textContent = phaseLabel(run.phase);
+      if (run.error_message) {
+        statusBadge.title = run.error_message;
+      }
+      tdStatus.appendChild(statusBadge);
+
+      const tdTime = document.createElement("td");
+      tdTime.className = "mono";
+      tdTime.textContent = formatTimestampLocal(run.timestamp);
+      tdTime.title = run.timestamp || "";
+
       const tdTarget = document.createElement("td");
-      tdTarget.className = "mono";
-      const prefix = run.preset_name ? `[${run.preset_name}] ` : "";
-      tdTarget.textContent = `${prefix}${run.method} ${run.url}`;
+      const targetWrap = document.createElement("div");
+      targetWrap.className = "history-target-cell";
+      const badgeRow = document.createElement("div");
+      badgeRow.className = "history-target-badges";
+      const modeBadge = document.createElement("span");
+      modeBadge.className = "badge badge-idle";
+      modeBadge.textContent = run.request_mode === "sequence" ? "Sequence" : "Single";
+      badgeRow.appendChild(modeBadge);
+      if (run.preset_name) {
+        const presetBadge = document.createElement("span");
+        presetBadge.className = "badge badge-preset";
+        presetBadge.textContent = run.preset_name;
+        badgeRow.appendChild(presetBadge);
+      }
+      const targetLine = document.createElement("span");
+      targetLine.className = "mono";
+      targetLine.textContent = `${run.method} ${sanitizeDisplayUrl(run.url)}`;
+      targetWrap.append(badgeRow, targetLine);
+      if (run.error_message) {
+        const errNote = document.createElement("div");
+        errNote.className = "history-error-note";
+        errNote.textContent = run.error_message;
+        targetWrap.appendChild(errNote);
+      }
+      tdTarget.appendChild(targetWrap);
 
-      const tdVus = document.createElement("td");
-      tdVus.textContent = String(run.concurrency);
+      const tdLoad = document.createElement("td");
+      tdLoad.className = "mono";
+      const durText =
+        run.total_duration_secs > 0
+          ? `${run.total_duration_secs.toFixed(1)}s`
+          : run.configured_duration_secs > 0
+            ? `${Number(run.configured_duration_secs).toFixed(1)}s cfg`
+            : "--";
+      tdLoad.textContent = `${run.concurrency} VUs · ${durText}`;
 
+      const hasMetrics = run.has_stats !== false && run.phase !== "failed";
       const tdRps = document.createElement("td");
-      tdRps.textContent =
-        run.phase === "failed" ? "Failed" : `${run.requests_per_sec.toFixed(1)} req/s`;
+      tdRps.className = "mono";
+      tdRps.textContent = hasMetrics
+        ? `${formatNumber(run.total_requests)} · ${run.requests_per_sec.toFixed(1)}/s`
+        : "No stats";
 
       const tdLat = document.createElement("td");
-      tdLat.textContent =
-        run.phase === "failed"
-          ? run.error_message || "--"
-          : `${run.p50_ms.toFixed(1)} / ${run.p95_ms.toFixed(1)} / ${run.p99_ms.toFixed(1)} ms`;
+      tdLat.className = "mono";
+      tdLat.textContent = hasMetrics
+        ? `${run.p50_ms.toFixed(1)} / ${run.p95_ms.toFixed(1)} / ${run.p99_ms.toFixed(1)} ms`
+        : "--";
 
       const tdErr = document.createElement("td");
-      tdErr.textContent = `${run.error_rate_pct.toFixed(2)}%`;
+      tdErr.className = "mono";
+      tdErr.textContent = hasMetrics ? `${run.error_rate_pct.toFixed(2)}%` : "--";
 
       const tdActions = document.createElement("td");
       const wrap = document.createElement("div");
@@ -2295,32 +2520,65 @@
       inspectBtn.className = "btn btn-secondary btn-sm";
       inspectBtn.textContent = state.viewingRunId === run.run_id ? "Viewing" : "Inspect";
       inspectBtn.addEventListener("click", () => inspectHistoricalRun(run.run_id));
+      wrap.appendChild(inspectBtn);
 
-      const loadBtn = document.createElement("button");
-      loadBtn.type = "button";
-      loadBtn.className = "btn btn-secondary btn-sm";
-      loadBtn.textContent = "Load";
-      loadBtn.addEventListener("click", () => loadRunConfigIntoForm(run.run_id));
+      if (isInteractive) {
+        const loadBtn = document.createElement("button");
+        loadBtn.type = "button";
+        loadBtn.className = "btn btn-secondary btn-sm";
+        loadBtn.textContent = "Load Config";
+        loadBtn.addEventListener("click", () => loadRunConfigIntoForm(run.run_id));
+        wrap.appendChild(loadBtn);
+      }
 
-      wrap.append(inspectBtn, loadBtn);
-
-      const canExport = run.phase !== "failed";
       for (const fmt of ["json", "csv", "pdf"]) {
         const expBtn = document.createElement("button");
         expBtn.type = "button";
         expBtn.className = "btn btn-secondary btn-sm";
         expBtn.textContent = fmt.toUpperCase();
-        expBtn.disabled = !canExport;
-        expBtn.title = canExport
+        expBtn.disabled = !hasMetrics;
+        expBtn.title = hasMetrics
           ? `Export ${fmt.toUpperCase()} report for this run`
-          : "No benchmark summary available for failed run";
+          : "No benchmark summary available for failed run without stats";
         expBtn.addEventListener("click", () => triggerReportExport(fmt, run.run_id));
         wrap.appendChild(expBtn);
       }
 
-      tdActions.appendChild(wrap);
+      if (isInteractive) {
+        if (state.confirmDeleteRunId === run.run_id) {
+          const confirmWrap = document.createElement("div");
+          confirmWrap.className = "history-row-confirm";
+          const confirmBtn = document.createElement("button");
+          confirmBtn.type = "button";
+          confirmBtn.className = "btn btn-danger btn-sm";
+          confirmBtn.textContent = "Confirm";
+          confirmBtn.addEventListener("click", () => deleteRunById(run.run_id));
+          const cancelBtn = document.createElement("button");
+          cancelBtn.type = "button";
+          cancelBtn.className = "btn btn-secondary btn-sm";
+          cancelBtn.textContent = "Cancel";
+          cancelBtn.addEventListener("click", () => {
+            state.confirmDeleteRunId = null;
+            renderRunHistoryTable();
+          });
+          confirmWrap.append(confirmBtn, cancelBtn);
+          wrap.appendChild(confirmWrap);
+        } else {
+          const delBtn = document.createElement("button");
+          delBtn.type = "button";
+          delBtn.className = "btn btn-secondary btn-sm";
+          delBtn.textContent = "Delete";
+          delBtn.setAttribute("aria-label", `Delete run ${run.url}`);
+          delBtn.addEventListener("click", () => {
+            state.confirmDeleteRunId = run.run_id;
+            renderRunHistoryTable();
+          });
+          wrap.appendChild(delBtn);
+        }
+      }
 
-      tr.append(thCmp, tdTarget, tdVus, tdRps, tdLat, tdErr, tdActions);
+      tdActions.appendChild(wrap);
+      tr.append(thCmp, tdStatus, tdTime, tdTarget, tdLoad, tdRps, tdLat, tdErr, tdActions);
       els.runHistoryBody.appendChild(tr);
     }
 
@@ -2345,6 +2603,20 @@
     const idxA = state.runs.indexOf(runA);
     const idxB = state.runs.indexOf(runB);
     const [a, b] = idxA > idxB ? [runA, runB] : [runB, runA];
+
+    const header = document.createElement("div");
+    header.className = "compare-strip-header";
+    const titleSpan = document.createElement("span");
+    titleSpan.textContent = `Comparing Candidate (B: ${b.method} ${sanitizeDisplayUrl(b.url)}) vs Baseline (A: ${a.method} ${sanitizeDisplayUrl(a.url)})`;
+    const clearCmpBtn = document.createElement("button");
+    clearCmpBtn.type = "button";
+    clearCmpBtn.className = "btn btn-secondary btn-sm";
+    clearCmpBtn.textContent = "Clear Comparison";
+    clearCmpBtn.addEventListener("click", () => {
+      state.compareIds = [];
+      renderRunHistoryTable();
+    });
+    header.append(titleSpan, clearCmpBtn);
 
     const metrics = [
       {
@@ -2390,6 +2662,7 @@
     ];
 
     els.runComparePanel.replaceChildren();
+    els.runComparePanel.appendChild(header);
     for (const m of metrics) {
       const card = document.createElement("div");
       card.className = "compare-card";
@@ -2426,6 +2699,7 @@
 
       state.viewingRunId = record.run_id;
       if (els.returnLiveBtn) els.returnLiveBtn.hidden = false;
+      setWorkspaceView("monitor");
       showBanner(`Inspecting archived run (${record.meta.method} ${record.meta.url}).`);
 
       resetTelemetryDisplay();
@@ -2437,9 +2711,11 @@
         applyFinalStats(record.stats);
       } else if (record.error_message) {
         setPhaseBadge("failed");
+        syncRunButtonsForPhase("failed");
         showBanner(`Archived run failed: ${record.error_message}`, true);
       }
       renderRunHistoryTable();
+      announceStatus(`Inspecting archived run ${record.meta.url}.`);
     } catch (err) {
       showBanner(err.message, true);
     }
@@ -2461,6 +2737,67 @@
       applyFinalStats(state.liveFinalStats);
     }
     renderRunHistoryTable();
+    announceStatus("Returned to live monitor view.");
+  }
+
+  function clearMonitorView(quiet = false) {
+    const phase = state.meta?.phase || "idle";
+    if (isActivePhase(phase)) return;
+    if (state.mode === "cli" && !state.completed && !state.viewingRunId && phase !== "idle") return;
+
+    state.viewingRunId = null;
+    state.activeRunId = null;
+    state.liveSnapshots = [];
+    state.liveFinalStats = null;
+    state.liveMeta = null;
+    if (els.returnLiveBtn) els.returnLiveBtn.hidden = true;
+    hideBanner();
+
+    resetTelemetryDisplay();
+    const idleMeta = {
+      url: state.mode === "interactive" ? "Configure a target to run" : "View cleared",
+      method: "GET",
+      concurrency: Number(els.cfgConcurrency?.value || 50),
+      duration_secs: 0,
+      ramp_up_secs: 0,
+      timeout_ms: 5000,
+      headers: {},
+      has_body: false,
+      body_size_bytes: 0,
+      phase: "idle",
+      mode: state.mode,
+      request_mode: "single",
+      scenario: null,
+      run_id: null,
+      preset_name: null,
+      error_message: null,
+    };
+    state.meta = idleMeta;
+    els.metaMethod.textContent = "GET";
+    els.metaUrl.textContent = idleMeta.url;
+    els.metaUrl.title = "";
+    els.timerDuration.textContent = "0.0s";
+    els.kpiActiveVus.textContent = "0 / 0";
+    els.kpiRampUp.textContent = "Ramp-up: 0s";
+    els.kpiTimeout.textContent = "Timeout: -- ms";
+    els.metaBodyInfo.textContent = "No body";
+    setPhaseBadge("idle");
+    syncRunButtonsForPhase("idle");
+    if (els.metaHeadersBody) {
+      els.metaHeadersBody.replaceChildren();
+      const tr = document.createElement("tr");
+      const th = document.createElement("th");
+      th.scope = "row";
+      th.textContent = "Status";
+      const td = document.createElement("td");
+      td.textContent = "View cleared (saved configurations and run history preserved)";
+      tr.append(th, td);
+      els.metaHeadersBody.appendChild(tr);
+    }
+    renderRunHistoryTable();
+    if (!quiet) {
+      announceStatus("Live Monitor view cleared. Stored configurations and run history were preserved.");
+    }
   }
 
   async function loadRunConfigIntoForm(runId) {
@@ -2470,8 +2807,466 @@
       const record = await resp.json();
       populateFormConfig(record.config_redacted, null, true);
       if (els.presetSelect) els.presetSelect.value = "";
+      if (els.studioPresetSelect) els.studioPresetSelect.value = "";
+      setWorkspaceView(state.configMode === "sequence" ? "studio" : "monitor");
+      announceStatus("Loaded configuration from run into editor.");
     } catch (err) {
       showBanner(err.message, true);
+    }
+  }
+
+  async function deleteRunById(runId) {
+    try {
+      const resp = await apiFetch(`/api/runs/${encodeURIComponent(runId)}`, {
+        method: "DELETE",
+      });
+      if (!resp.ok) {
+        const err = await resp.json().catch(() => ({}));
+        throw new Error(err.error || `Delete run failed (${resp.status})`);
+      }
+      state.confirmDeleteRunId = null;
+      state.compareIds = state.compareIds.filter((id) => id !== runId);
+      if (state.viewingRunId === runId) {
+        if (state.liveMeta && (isActivePhase(state.liveMeta.phase) || state.liveSnapshots.length > 0 || state.liveFinalStats)) {
+          returnToLiveView();
+        } else {
+          clearMonitorView(true);
+        }
+      }
+      await fetchRunHistory();
+      announceStatus("Deleted run from persisted history.");
+    } catch (err) {
+      showBanner(err.message, true);
+    }
+  }
+
+  async function clearAllRunHistory() {
+    try {
+      const resp = await apiFetch("/api/runs", { method: "DELETE" });
+      if (!resp.ok) {
+        const err = await resp.json().catch(() => ({}));
+        throw new Error(err.error || `Clear history failed (${resp.status})`);
+      }
+      const data = await resp.json().catch(() => ({}));
+      if (els.historyClearRunsConfirm) els.historyClearRunsConfirm.hidden = true;
+      state.confirmDeleteRunId = null;
+      state.compareIds = [];
+      if (state.viewingRunId) {
+        if (state.liveMeta && (isActivePhase(state.liveMeta.phase) || state.liveSnapshots.length > 0 || state.liveFinalStats)) {
+          returnToLiveView();
+        } else {
+          clearMonitorView(true);
+        }
+      }
+      await fetchRunHistory();
+      announceStatus(`Cleared ${data.deleted ?? 0} run(s) from persisted history.`);
+    } catch (err) {
+      showBanner(err.message, true);
+    }
+  }
+
+  function buildConfigRowsList() {
+    const items = [];
+    for (const preset of state.presets) {
+      items.push({
+        key: `preset:${preset.id}`,
+        kind: "preset",
+        id: preset.id,
+        name: preset.name,
+        notes: preset.description || "",
+        timestamp: preset.updated_at || preset.created_at || "",
+        config: preset.config || {},
+      });
+    }
+    for (const rec of state.recent) {
+      items.push({
+        key: `recent:${rec.id}`,
+        kind: "recent",
+        id: rec.id,
+        name: rec.preset_name ? `Recent (${rec.preset_name})` : "Recent Run Config",
+        notes: "",
+        timestamp: rec.timestamp || "",
+        config: rec.config || {},
+      });
+    }
+    return items;
+  }
+
+  function getFilteredConfigs() {
+    const q = (state.historyConfigSearch || "").trim().toLowerCase();
+    const kindFilter = state.historyConfigKindFilter || "all";
+    return buildConfigRowsList().filter((item) => {
+      if (kindFilter !== "all" && item.kind !== kindFilter) {
+        return false;
+      }
+      if (!q) return true;
+      const cfg = item.config || {};
+      const seqName = cfg.scenario?.name || "";
+      const haystack = [
+        item.kind,
+        item.name,
+        item.notes,
+        cfg.url,
+        cfg.method,
+        seqName,
+        cfg.duration,
+      ]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
+      return haystack.includes(q);
+    });
+  }
+
+  function renderHistoryConfigsTable() {
+    if (!els.historyConfigsBody) return;
+    els.historyConfigsBody.replaceChildren();
+    updateHistoryNavCount();
+
+    const allItems = buildConfigRowsList();
+    const validKeys = new Set(allItems.map((item) => item.key));
+    if (state.confirmDeleteConfigKey && !validKeys.has(state.confirmDeleteConfigKey)) {
+      state.confirmDeleteConfigKey = null;
+    }
+
+    const isInteractive = state.mode === "interactive";
+    if (els.historyClearRecentBtn) {
+      els.historyClearRecentBtn.hidden = !isInteractive;
+      els.historyClearRecentBtn.disabled = state.recent.length === 0;
+    }
+
+    const filtered = getFilteredConfigs();
+    if (els.historyConfigsSummaryMeta) {
+      els.historyConfigsSummaryMeta.textContent = `${state.presets.length} preset${state.presets.length === 1 ? "" : "s"} · ${state.recent.length} recent`;
+    }
+
+    if (filtered.length === 0) {
+      const tr = document.createElement("tr");
+      const th = document.createElement("th");
+      th.scope = "row";
+      th.textContent = "--";
+      const tdName = document.createElement("td");
+      tdName.textContent =
+        allItems.length === 0
+          ? "No saved presets or recent configurations yet"
+          : "No configurations match current filter";
+      const tdMode = document.createElement("td");
+      tdMode.textContent = "--";
+      const tdTarget = document.createElement("td");
+      tdTarget.textContent = "--";
+      const tdWork = document.createElement("td");
+      tdWork.textContent = "--";
+      const tdTime = document.createElement("td");
+      tdTime.textContent = "--";
+      const tdAct = document.createElement("td");
+      tdAct.textContent = "--";
+      tr.append(th, tdName, tdMode, tdTarget, tdWork, tdTime, tdAct);
+      els.historyConfigsBody.appendChild(tr);
+      return;
+    }
+
+    for (const item of filtered) {
+      const tr = document.createElement("tr");
+      const cfg = item.config || {};
+      const isSeq = cfg.mode === "sequence" || Boolean(cfg.scenario);
+
+      const thType = document.createElement("th");
+      thType.scope = "row";
+      const kindBadge = document.createElement("span");
+      kindBadge.className = `badge ${item.kind === "preset" ? "badge-preset" : "badge-recent"}`;
+      kindBadge.textContent = item.kind === "preset" ? "Preset" : "Recent";
+      thType.appendChild(kindBadge);
+
+      const tdName = document.createElement("td");
+      const nameDiv = document.createElement("div");
+      nameDiv.textContent = item.name;
+      tdName.appendChild(nameDiv);
+      if (item.notes) {
+        const notesDiv = document.createElement("div");
+        notesDiv.className = "history-meta-sub";
+        notesDiv.textContent = item.notes;
+        tdName.appendChild(notesDiv);
+      }
+
+      const tdMode = document.createElement("td");
+      const modeBadge = document.createElement("span");
+      modeBadge.className = "badge badge-idle";
+      modeBadge.textContent = isSeq ? "Sequence" : "Single";
+      tdMode.appendChild(modeBadge);
+
+      const tdTarget = document.createElement("td");
+      tdTarget.className = "mono";
+      if (isSeq) {
+        const steps = cfg.scenario?.steps || [];
+        const seqLabel = cfg.scenario?.name || "Sequence";
+        const base = cfg.scenario?.base_url ? ` · ${sanitizeDisplayUrl(cfg.scenario.base_url)}` : "";
+        tdTarget.textContent = `${seqLabel} (${steps.length} step${steps.length === 1 ? "" : "s"})${base}`;
+      } else {
+        tdTarget.textContent = `${String(cfg.method || "GET").toUpperCase()} ${sanitizeDisplayUrl(cfg.url)}`;
+      }
+
+      const tdWorkload = document.createElement("td");
+      tdWorkload.className = "mono";
+      tdWorkload.textContent = `${cfg.concurrency || 50} VUs · ${cfg.duration || "30s"}`;
+
+      const tdTime = document.createElement("td");
+      tdTime.className = "mono";
+      tdTime.textContent = formatTimestampLocal(item.timestamp);
+      tdTime.title = item.timestamp || "";
+
+      const tdAct = document.createElement("td");
+      const wrap = document.createElement("div");
+      wrap.className = "history-actions";
+
+      if (isInteractive) {
+        const loadBtn = document.createElement("button");
+        loadBtn.type = "button";
+        loadBtn.className = "btn btn-secondary btn-sm";
+        loadBtn.textContent = "Load Config";
+        loadBtn.addEventListener("click", () => {
+          const presetId = item.kind === "preset" ? item.id : null;
+          populateFormConfig(item.config, presetId, item.kind === "recent");
+          const selectVal = `${item.kind}:${item.id}`;
+          if (els.presetSelect) els.presetSelect.value = selectVal;
+          if (els.studioPresetSelect) els.studioPresetSelect.value = selectVal;
+          setWorkspaceView(state.configMode === "sequence" ? "studio" : "monitor");
+          announceStatus(`Loaded configuration ${item.name}.`);
+        });
+        wrap.appendChild(loadBtn);
+
+        if (item.kind === "recent") {
+          const saveBtn = document.createElement("button");
+          saveBtn.type = "button";
+          saveBtn.className = "btn btn-secondary btn-sm";
+          saveBtn.textContent = "Save as Preset";
+          saveBtn.addEventListener("click", () => openPromoteRecentPanel(item));
+          wrap.appendChild(saveBtn);
+        }
+
+        if (state.confirmDeleteConfigKey === item.key) {
+          const confirmWrap = document.createElement("div");
+          confirmWrap.className = "history-row-confirm";
+          const confirmBtn = document.createElement("button");
+          confirmBtn.type = "button";
+          confirmBtn.className = "btn btn-danger btn-sm";
+          confirmBtn.textContent = "Confirm";
+          confirmBtn.addEventListener("click", () => deleteConfigEntry(item.kind, item.id));
+          const cancelBtn = document.createElement("button");
+          cancelBtn.type = "button";
+          cancelBtn.className = "btn btn-secondary btn-sm";
+          cancelBtn.textContent = "Cancel";
+          cancelBtn.addEventListener("click", () => {
+            state.confirmDeleteConfigKey = null;
+            renderHistoryConfigsTable();
+          });
+          confirmWrap.append(confirmBtn, cancelBtn);
+          wrap.appendChild(confirmWrap);
+        } else {
+          const delBtn = document.createElement("button");
+          delBtn.type = "button";
+          delBtn.className = "btn btn-secondary btn-sm";
+          delBtn.textContent = "Delete";
+          delBtn.setAttribute("aria-label", `Delete ${item.kind} ${item.name}`);
+          delBtn.addEventListener("click", () => {
+            state.confirmDeleteConfigKey = item.key;
+            renderHistoryConfigsTable();
+          });
+          wrap.appendChild(delBtn);
+        }
+      } else {
+        const roSpan = document.createElement("span");
+        roSpan.className = "history-meta-sub";
+        roSpan.textContent = "Read-only";
+        wrap.appendChild(roSpan);
+      }
+
+      tdAct.appendChild(wrap);
+      tr.append(thType, tdName, tdMode, tdTarget, tdWorkload, tdTime, tdAct);
+      els.historyConfigsBody.appendChild(tr);
+    }
+  }
+
+  function openPromoteRecentPanel(item) {
+    if (!els.historySavePresetPanel) return;
+    state.promoteRecentId = item.id;
+    const cfg = item.config || {};
+    const defaultName =
+      cfg.scenario?.name ||
+      (cfg.url ? `${String(cfg.method || "GET").toUpperCase()} ${sanitizeDisplayUrl(cfg.url)}` : "");
+    if (els.historySavePresetName) {
+      els.historySavePresetName.value = defaultName;
+    }
+    if (els.historySavePresetDesc) {
+      els.historySavePresetDesc.value = "";
+    }
+    if (els.historySavePresetError) {
+      els.historySavePresetError.hidden = true;
+      els.historySavePresetError.textContent = "";
+    }
+    els.historySavePresetPanel.hidden = false;
+    if (els.historySavePresetName) els.historySavePresetName.focus();
+  }
+
+  async function promoteRecentToPreset() {
+    const rec = state.recent.find((r) => r.id === state.promoteRecentId);
+    if (!rec) {
+      if (els.historySavePresetPanel) els.historySavePresetPanel.hidden = true;
+      return;
+    }
+    const name = (els.historySavePresetName?.value || "").trim();
+    if (!name) {
+      if (els.historySavePresetError) {
+        els.historySavePresetError.textContent = "Enter a preset name.";
+        els.historySavePresetError.hidden = false;
+      }
+      if (els.historySavePresetName) els.historySavePresetName.focus();
+      return;
+    }
+
+    try {
+      const resp = await apiFetch("/api/presets", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name,
+          description: (els.historySavePresetDesc?.value || "").trim() || null,
+          config: rec.config,
+        }),
+      });
+      if (!resp.ok) {
+        const err = await resp.json().catch(() => ({}));
+        throw new Error(err.error || `Save preset failed (${resp.status})`);
+      }
+      const saved = await resp.json();
+      state.promoteRecentId = null;
+      if (els.historySavePresetPanel) els.historySavePresetPanel.hidden = true;
+      await fetchPresets();
+      announceStatus(`Saved configuration as preset "${saved.name}".`);
+    } catch (err) {
+      if (els.historySavePresetError) {
+        els.historySavePresetError.textContent = err.message;
+        els.historySavePresetError.hidden = false;
+      } else {
+        showBanner(err.message, true);
+      }
+    }
+  }
+
+  async function deleteConfigEntry(kind, id) {
+    const endpoint =
+      kind === "preset"
+        ? `/api/presets/${encodeURIComponent(id)}`
+        : `/api/presets/recent/${encodeURIComponent(id)}`;
+    try {
+      const resp = await apiFetch(endpoint, { method: "DELETE" });
+      if (!resp.ok) {
+        const err = await resp.json().catch(() => ({}));
+        throw new Error(err.error || `Delete failed (${resp.status})`);
+      }
+      state.confirmDeleteConfigKey = null;
+      if (kind === "preset" && state.selectedPresetId === id) {
+        state.selectedPresetId = null;
+        markFormDirty(true);
+      }
+      await fetchPresets();
+      announceStatus(
+        kind === "preset"
+          ? "Deleted saved preset."
+          : "Deleted recent run configuration."
+      );
+    } catch (err) {
+      showBanner(err.message, true);
+    }
+  }
+
+  async function clearAllRecentConfigs() {
+    try {
+      const resp = await apiFetch("/api/presets/recent", { method: "DELETE" });
+      if (!resp.ok) {
+        const err = await resp.json().catch(() => ({}));
+        throw new Error(err.error || `Clear recent configurations failed (${resp.status})`);
+      }
+      const data = await resp.json().catch(() => ({}));
+      if (els.historyClearRecentConfirm) els.historyClearRecentConfirm.hidden = true;
+      state.confirmDeleteConfigKey = null;
+      await fetchPresets();
+      announceStatus(`Cleared ${data.deleted ?? 0} recent configuration(s). Saved presets were preserved.`);
+    } catch (err) {
+      showBanner(err.message, true);
+    }
+  }
+
+  function initHistoryAndConfigs() {
+    bindTabGroup(
+      els.historySubTablist,
+      els.historySubTabs,
+      (t) => t.dataset.historyTab,
+      setHistoryTab
+    );
+
+    if (els.historyRunSearch) {
+      els.historyRunSearch.addEventListener("input", () => {
+        state.historyRunSearch = els.historyRunSearch.value;
+        renderRunHistoryTable();
+      });
+    }
+    if (els.historyStatusFilter) {
+      els.historyStatusFilter.addEventListener("change", () => {
+        state.historyStatusFilter = els.historyStatusFilter.value;
+        renderRunHistoryTable();
+      });
+    }
+    if (els.historyConfigSearch) {
+      els.historyConfigSearch.addEventListener("input", () => {
+        state.historyConfigSearch = els.historyConfigSearch.value;
+        renderHistoryConfigsTable();
+      });
+    }
+    if (els.historyConfigKindFilter) {
+      els.historyConfigKindFilter.addEventListener("change", () => {
+        state.historyConfigKindFilter = els.historyConfigKindFilter.value;
+        renderHistoryConfigsTable();
+      });
+    }
+
+    if (els.historyClearRunsBtn && els.historyClearRunsConfirm) {
+      els.historyClearRunsBtn.addEventListener("click", () => {
+        els.historyClearRunsConfirm.hidden = false;
+        if (els.historyClearRunsCancelBtn) els.historyClearRunsCancelBtn.focus();
+      });
+    }
+    if (els.historyClearRunsCancelBtn && els.historyClearRunsConfirm) {
+      els.historyClearRunsCancelBtn.addEventListener("click", () => {
+        els.historyClearRunsConfirm.hidden = true;
+      });
+    }
+    if (els.historyClearRunsConfirmBtn) {
+      els.historyClearRunsConfirmBtn.addEventListener("click", clearAllRunHistory);
+    }
+
+    if (els.historyClearRecentBtn && els.historyClearRecentConfirm) {
+      els.historyClearRecentBtn.addEventListener("click", () => {
+        els.historyClearRecentConfirm.hidden = false;
+        if (els.historyClearRecentCancelBtn) els.historyClearRecentCancelBtn.focus();
+      });
+    }
+    if (els.historyClearRecentCancelBtn && els.historyClearRecentConfirm) {
+      els.historyClearRecentCancelBtn.addEventListener("click", () => {
+        els.historyClearRecentConfirm.hidden = true;
+      });
+    }
+    if (els.historyClearRecentConfirmBtn) {
+      els.historyClearRecentConfirmBtn.addEventListener("click", clearAllRecentConfigs);
+    }
+
+    if (els.historySavePresetCancelBtn && els.historySavePresetPanel) {
+      els.historySavePresetCancelBtn.addEventListener("click", () => {
+        state.promoteRecentId = null;
+        els.historySavePresetPanel.hidden = true;
+      });
+    }
+    if (els.historySavePresetCommitBtn) {
+      els.historySavePresetCommitBtn.addEventListener("click", promoteRecentToPreset);
     }
   }
 
@@ -2525,7 +3320,7 @@
         state.viewingRunId = null;
         if (els.returnLiveBtn) els.returnLiveBtn.hidden = true;
       }
-      if (state.activeView === "studio") {
+      if (state.activeView !== "monitor") {
         setWorkspaceView("monitor");
       }
       state.activeRunId = data.run_id;
@@ -2588,10 +3383,6 @@
         els.toggleSidebarBtn.setAttribute("aria-expanded", collapsed ? "false" : "true");
         drawAllCharts();
       });
-    }
-
-    if (els.returnLiveBtn) {
-      els.returnLiveBtn.addEventListener("click", returnToLiveView);
     }
 
     if (els.configForm) {
@@ -3123,9 +3914,7 @@
           }
           applyFinalStats(stats);
         }
-        if (state.mode === "interactive") {
-          fetchRunHistory().catch(() => {});
-        }
+        fetchRunHistory().catch(() => {});
       } catch (_) {}
 
       if (state.mode === "cli") {
@@ -3148,9 +3937,7 @@
           syncRunButtonsForPhase("failed");
           showBanner(`Benchmark run failed: ${payload.error || "unknown error"}`, true);
         }
-        if (state.mode === "interactive") {
-          fetchRunHistory().catch(() => {});
-        }
+        fetchRunHistory().catch(() => {});
       } catch (_) {}
     });
 
@@ -3421,6 +4208,24 @@
       els.stopRunBtn.addEventListener("click", stopActiveRun);
     }
 
+    if (els.returnLiveBtn) {
+      els.returnLiveBtn.addEventListener("click", returnToLiveView);
+    }
+
+    if (els.clearViewBtn) {
+      els.clearViewBtn.addEventListener("click", () => clearMonitorView(false));
+    }
+
+    if (els.navLiveMonitor) {
+      els.navLiveMonitor.addEventListener("click", () => setWorkspaceView("monitor"));
+    }
+    if (els.navSequenceStudio) {
+      els.navSequenceStudio.addEventListener("click", () => setWorkspaceView("studio"));
+    }
+    if (els.navHistoryConfigs) {
+      els.navHistoryConfigs.addEventListener("click", () => setWorkspaceView("history"));
+    }
+
     initExportMenu();
   }
 
@@ -3608,21 +4413,32 @@
   }
 
   function setWorkspaceView(view) {
-    const next = view === "studio" ? "studio" : "monitor";
+    let next = view === "studio" || view === "history" ? view : "monitor";
+    if (state.mode !== "interactive" && next === "studio") {
+      next = "monitor";
+    }
     state.activeView = next;
+    const isMonitor = next === "monitor";
     const isStudio = next === "studio";
-    if (els.workspaceLayout) els.workspaceLayout.hidden = isStudio;
+    const isHistory = next === "history";
+
+    if (els.workspaceLayout) els.workspaceLayout.hidden = !isMonitor;
     if (els.sequenceStudioView) els.sequenceStudioView.hidden = !isStudio;
+    if (els.historyConfigsView) els.historyConfigsView.hidden = !isHistory;
     if (els.toggleSidebarBtn) {
-      els.toggleSidebarBtn.hidden = state.mode !== "interactive" || isStudio;
+      els.toggleSidebarBtn.hidden = state.mode !== "interactive" || !isMonitor;
     }
     if (els.navLiveMonitor) {
-      if (isStudio) els.navLiveMonitor.removeAttribute("aria-current");
-      else els.navLiveMonitor.setAttribute("aria-current", "page");
+      if (isMonitor) els.navLiveMonitor.setAttribute("aria-current", "page");
+      else els.navLiveMonitor.removeAttribute("aria-current");
     }
     if (els.navSequenceStudio) {
       if (isStudio) els.navSequenceStudio.setAttribute("aria-current", "page");
       else els.navSequenceStudio.removeAttribute("aria-current");
+    }
+    if (els.navHistoryConfigs) {
+      if (isHistory) els.navHistoryConfigs.setAttribute("aria-current", "page");
+      else els.navHistoryConfigs.removeAttribute("aria-current");
     }
     if (isStudio) {
       if (state.configMode !== "sequence") {
@@ -3633,6 +4449,11 @@
       }
       syncStudioWorkloadInputs();
       renderStudioAll();
+    } else if (isHistory) {
+      renderRunHistoryTable();
+      renderHistoryConfigsTable();
+      fetchRunHistory().catch(() => {});
+      fetchPresets().catch(() => {});
     } else {
       drawAllCharts();
     }
@@ -5013,12 +5834,6 @@
       renderPipelineCards();
     });
 
-    if (els.navLiveMonitor) {
-      els.navLiveMonitor.addEventListener("click", () => setWorkspaceView("monitor"));
-    }
-    if (els.navSequenceStudio) {
-      els.navSequenceStudio.addEventListener("click", () => setWorkspaceView("studio"));
-    }
     if (els.convertToSequenceBtn) {
       els.convertToSequenceBtn.addEventListener("click", convertSingleToSequence);
     }
@@ -5486,11 +6301,14 @@
 
     try {
       const meta = await fetchMeta();
+      if (els.workspaceNav) els.workspaceNav.hidden = false;
+      initHistoryAndConfigs();
+
       if (meta.mode === "interactive") {
-        if (els.workspaceNav) els.workspaceNav.hidden = false;
+        if (els.navSequenceStudio) els.navSequenceStudio.hidden = false;
+        if (els.historyReadonlyBanner) els.historyReadonlyBanner.hidden = true;
         if (els.toggleSidebarBtn) els.toggleSidebarBtn.hidden = false;
         if (els.configSidebar) els.configSidebar.hidden = false;
-        if (els.runHistoryPanel) els.runHistoryPanel.hidden = false;
         initInteractiveControls();
         initSequenceStudio();
         await Promise.all([
@@ -5501,7 +6319,16 @@
         ]);
         syncRunButtonsForPhase(meta.phase || "idle");
       } else {
-        await fetchHistory();
+        if (els.navSequenceStudio) els.navSequenceStudio.hidden = true;
+        if (els.historyReadonlyBanner) els.historyReadonlyBanner.hidden = false;
+        if (els.historyClearRunsBtn) els.historyClearRunsBtn.hidden = true;
+        if (els.historyClearRecentBtn) els.historyClearRecentBtn.hidden = true;
+        await Promise.all([
+          fetchHistory(),
+          fetchPresets().catch(() => {}),
+          fetchRunHistory().catch(() => {}),
+        ]);
+        syncClearViewButton(meta.phase || "running");
       }
     } catch (err) {
       showBanner(`Unable to load initial telemetry: ${err.message}`, true);

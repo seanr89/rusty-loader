@@ -7,13 +7,20 @@ use clap::parser::ValueSource;
 use clap::{ArgMatches, CommandFactory, FromArgMatches};
 use rusty_loader::changelog::full_changelog;
 use rusty_loader::cli::{parse_header, Cli};
+#[cfg(feature = "gui")]
+use rusty_loader::config::redact_config_input;
 use rusty_loader::config::{
     validate_input_with_review, BenchmarkConfig, BenchmarkConfigInput, BodyMode, GuiConfig,
     HeaderEntry,
 };
 use rusty_loader::engine::TestController;
 #[cfg(feature = "gui")]
-use rusty_loader::gui::{open_browser_url, start_gui_server, start_interactive_gui_server, RunManager};
+use rusty_loader::gui::{
+    meta_from_config, open_browser_url, start_gui_server_with_stores, start_interactive_gui_server,
+    CompletedRunRecord, GuiMode, RunManager,
+};
+#[cfg(feature = "gui")]
+use rusty_loader::metrics::snapshot::{current_timestamp_ms, TelemetryPhase};
 use rusty_loader::metrics::snapshot::{TelemetryHub, TelemetrySnapshot};
 use rusty_loader::os::{check_and_warn_os_limits, OsLimits};
 #[cfg(feature = "gui")]
@@ -175,7 +182,7 @@ async fn run_ui_serve(cli: Cli, matches: ArgMatches) -> Result<()> {
     check_and_warn_os_limits();
 
     let initial = initial_input_from_cli(&cli, &matches)?;
-    let manager = Arc::new(RunManager::new());
+    let manager = Arc::new(RunManager::load_default()?);
     let presets = Arc::new(PresetStore::load_default()?);
 
     let handle = start_interactive_gui_server(
@@ -230,11 +237,15 @@ async fn run_cli_benchmark(cli: Cli, matches: ArgMatches) -> Result<()> {
         return Ok(());
     }
 
-    let config = if let Some(ref scenario_path) = cli.scenario {
+    #[cfg_attr(not(feature = "gui"), allow(unused_variables))]
+    let (config, cli_input_opt) = if let Some(ref scenario_path) = cli.scenario {
         let input = load_scenario_with_cli_overrides(&cli, &matches, scenario_path)?;
-        BenchmarkConfig::from_input(input)?
+        let cfg = BenchmarkConfig::from_input(input.clone())?;
+        (cfg, Some(input))
     } else {
-        BenchmarkConfig::from_cli(cli.clone())?
+        let cfg = BenchmarkConfig::from_cli(cli.clone())?;
+        let input = gui_config.enabled.then(|| single_input_from_cli(&cli));
+        (cfg, input)
     };
 
     if cli.dry_run {
@@ -270,19 +281,33 @@ async fn run_cli_benchmark(cli: Cli, matches: ArgMatches) -> Result<()> {
     }
 
     #[cfg(feature = "gui")]
-    let gui_handle = if gui_config.enabled {
+    let (gui_handle, cli_run_history) = if gui_config.enabled {
         let hub = Arc::clone(
             telemetry_hub
                 .as_ref()
                 .expect("telemetry hub initialized when --gui is enabled"),
         );
 
-        let handle = start_gui_server(
+        let presets_store = match PresetStore::load_default() {
+            Ok(store) => Some(Arc::new(store)),
+            Err(err) => {
+                eprintln!("Warning: failed to load presets store for --gui: {err}");
+                None
+            }
+        };
+        let run_history_mgr = Arc::new(RunManager::load_default().unwrap_or_else(|err| {
+            eprintln!("Warning: failed to load run history for --gui: {err}");
+            RunManager::new()
+        }));
+
+        let handle = start_gui_server_with_stores(
             Arc::clone(controller.config()),
             &gui_config,
             hub,
             controller.counters(),
             controller.cancel_token(),
+            presets_store,
+            Some(Arc::clone(&run_history_mgr)),
         )
         .await?;
 
@@ -302,9 +327,9 @@ async fn run_cli_benchmark(cli: Cli, matches: ArgMatches) -> Result<()> {
             open_browser_url(&open_url);
         }
 
-        Some(handle)
+        (Some(handle), Some(run_history_mgr))
     } else {
-        None
+        (None, None)
     };
 
     let progress_handle = spawn_live_progress_bar(
@@ -314,6 +339,8 @@ async fn run_cli_benchmark(cli: Cli, matches: ArgMatches) -> Result<()> {
     );
 
     let stats = controller.run().await?;
+    #[cfg(feature = "gui")]
+    let was_stopped = controller.cancel_token().is_cancelled();
 
     // Ensure the progress bar task is cancelled and cleared before printing tables.
     controller.cancel_token().cancel();
@@ -323,6 +350,34 @@ async fn run_cli_benchmark(cli: Cli, matches: ArgMatches) -> Result<()> {
         .as_ref()
         .map(|hub| hub.history().into_iter().map(|s| (*s).clone()).collect())
         .unwrap_or_default();
+
+    #[cfg(feature = "gui")]
+    if let (Some(ref mgr), Some(ref raw_input)) = (cli_run_history, cli_input_opt) {
+        let run_id = format!("cli-run-{}", current_timestamp_ms());
+        let phase = if was_stopped {
+            TelemetryPhase::Stopped
+        } else {
+            TelemetryPhase::Completed
+        };
+        let final_meta = meta_from_config(
+            &config,
+            phase,
+            GuiMode::Cli,
+            Some(run_id.clone()),
+            None,
+            None,
+        );
+        mgr.record_completed_run(CompletedRunRecord {
+            run_id,
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            preset_name: None,
+            meta: final_meta,
+            stats: Some(stats.clone()),
+            snapshots: snapshots.clone(),
+            error_message: None,
+            config_redacted: redact_config_input(raw_input),
+        });
+    }
 
     report_results_with_snapshots(&config, &stats, &snapshots)?;
 

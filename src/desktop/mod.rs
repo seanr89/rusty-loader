@@ -45,7 +45,7 @@ pub fn run_desktop_app(initial_config: Option<BenchmarkConfigInput>) -> Result<(
         proxy.send_event(DesktopEvent::Dialog(req)).is_ok()
     });
 
-    let manager = Arc::new(RunManager::new());
+    let manager = Arc::new(RunManager::load_default()?);
     let presets = Arc::new(PresetStore::load_default()?);
     let bind_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
 

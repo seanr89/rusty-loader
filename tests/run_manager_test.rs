@@ -8,12 +8,13 @@ use reqwest::StatusCode;
 use rusty_loader::cli::HttpMethod;
 use rusty_loader::config::{BenchmarkConfigInput, BodyMode, HeaderEntry, ValidationReport};
 use rusty_loader::gui::{
-    start_interactive_gui_server, CompletedRunRecord, CompletedRunSummary, InteractiveServerHandle,
-    MetaResponse, RunManager,
+    meta_from_config, start_interactive_gui_server, CompletedRunRecord, CompletedRunSummary,
+    GuiMode, InteractiveServerHandle, MetaResponse, RunManager,
 };
 use rusty_loader::metrics::{BenchmarkStats, TelemetryPhase};
 use rusty_loader::presets::{PresetStore, PresetsPayload, SavedPreset};
 use rusty_loader::reporter::JsonReport;
+use rusty_loader::scenario::RequestMode;
 use tempfile::TempDir;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -592,4 +593,565 @@ async fn test_interactive_stop_run_and_presets_http_crud() {
 
     manager.shutdown().await;
     handle.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_run_history_persistence_restart_exports_eviction_and_corrupt_recovery() {
+    let mock_server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/ok"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string("ok")
+                .set_delay(Duration::from_millis(5)),
+        )
+        .mount(&mock_server)
+        .await;
+
+    let store_dir = TempDir::new().expect("persistent store dir");
+    let client = local_client(true);
+
+    // Phase 1: Execute completed & stopped runs, plus record a failed run without stats
+    let presets = Arc::new(
+        PresetStore::load_from_dir(store_dir.path().to_path_buf()).expect("load presets"),
+    );
+    let manager = Arc::new(
+        RunManager::load_from_dir_with_cap(store_dir.path().to_path_buf(), 3)
+            .expect("load run history"),
+    );
+    let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+    let handle = start_interactive_gui_server(
+        addr,
+        Arc::clone(&manager),
+        Arc::clone(&presets),
+        None,
+        None,
+    )
+    .await
+    .expect("start server 1");
+    let base_url = handle.url();
+    let token = handle.session_token().to_string();
+
+    let mut parsed_url = reqwest::Url::parse(&format!("{}/ok", mock_server.uri())).unwrap();
+    let _ = parsed_url.set_username("svc_user");
+    let _ = parsed_url.set_password(Some("secret-url-pass"));
+
+    let completed_cfg = BenchmarkConfigInput {
+        url: parsed_url.to_string(),
+        method: HttpMethod::Get,
+        concurrency: 4,
+        duration: "350ms".to_string(),
+        headers: vec![HeaderEntry {
+            name: "Authorization".to_string(),
+            value: "Bearer top-secret-persisted".to_string(),
+            enabled: true,
+        }],
+        ..Default::default()
+    };
+
+    let start_completed = client
+        .post(format!("{base_url}/api/runs"))
+        .header("X-RL-Session", &token)
+        .json(&serde_json::json!({ "config": completed_cfg, "preset_name": "Persisted Complete" }))
+        .send()
+        .await
+        .expect("start completed run");
+    assert_eq!(start_completed.status(), StatusCode::ACCEPTED);
+    let completed_id = start_completed.json::<serde_json::Value>().await.unwrap()["run_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let runs: Vec<CompletedRunSummary> = client
+            .get(format!("{base_url}/api/runs"))
+            .header("X-RL-Session", &token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if runs.iter().any(|r| r.run_id == completed_id) {
+            assert_eq!(runs[0].phase, TelemetryPhase::Completed);
+            assert!(runs[0].has_stats);
+            break;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for completed run");
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+
+    // Start a longer run and stop it mid-run -> must archive as Stopped
+    let stop_cfg = BenchmarkConfigInput {
+        url: format!("{}/ok", mock_server.uri()),
+        concurrency: 4,
+        duration: "10s".to_string(),
+        ..Default::default()
+    };
+    let start_stopped = client
+        .post(format!("{base_url}/api/runs"))
+        .header("X-RL-Session", &token)
+        .json(&serde_json::json!({ "config": stop_cfg, "preset_name": "Persisted Stopped" }))
+        .send()
+        .await
+        .expect("start stopped run");
+    assert_eq!(start_stopped.status(), StatusCode::ACCEPTED);
+    let stopped_id = start_stopped.json::<serde_json::Value>().await.unwrap()["run_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    let stop_resp = client
+        .post(format!("{base_url}/api/stop"))
+        .header("X-RL-Session", &token)
+        .send()
+        .await
+        .expect("POST /api/stop");
+    assert_eq!(stop_resp.status(), StatusCode::OK);
+
+    let stop_deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let runs: Vec<CompletedRunSummary> = client
+            .get(format!("{base_url}/api/runs"))
+            .header("X-RL-Session", &token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if let Some(found) = runs.iter().find(|r| r.run_id == stopped_id) {
+            assert_eq!(found.phase, TelemetryPhase::Stopped);
+            assert!(found.has_stats);
+            break;
+        }
+        assert!(Instant::now() < stop_deadline, "timed out waiting for stopped run");
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+
+    // Record a failed run with no stats
+    let failed_id = "run-failed-sample".to_string();
+    let failed_cfg = BenchmarkConfigInput {
+        url: "https://svc_user:secret-fail@api.example.com/fail".to_string(),
+        concurrency: 2,
+        duration: "5s".to_string(),
+        headers: vec![HeaderEntry {
+            name: "Authorization".to_string(),
+            value: "Bearer fail-secret".to_string(),
+            enabled: true,
+        }],
+        ..Default::default()
+    };
+    let failed_runtime = rusty_loader::config::BenchmarkConfig::from_input(failed_cfg.clone()).unwrap();
+    let failed_meta = meta_from_config(
+        &failed_runtime,
+        TelemetryPhase::Failed,
+        GuiMode::Interactive,
+        Some(failed_id.clone()),
+        None,
+        Some("upstream connection refused".to_string()),
+    );
+    manager.record_completed_run(CompletedRunRecord {
+        run_id: failed_id.clone(),
+        timestamp: chrono::Utc::now().to_rfc3339(),
+        preset_name: None,
+        meta: failed_meta,
+        stats: None,
+        snapshots: Vec::new(),
+        error_message: Some("upstream connection refused".to_string()),
+        config_redacted: failed_cfg,
+    });
+
+    // Verify run_history.json exists, has 0600 permissions, and contains zero raw secrets
+    let history_path = manager
+        .history_file_path()
+        .expect("persistence path should be set")
+        .to_path_buf();
+    let raw_history = std::fs::read_to_string(&history_path).expect("read run_history.json");
+    assert!(!raw_history.contains("top-secret-persisted"));
+    assert!(!raw_history.contains("secret-url-pass"));
+    assert!(!raw_history.contains("secret-fail"));
+    assert!(!raw_history.contains("fail-secret"));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&history_path)
+            .expect("run_history.json metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "run_history.json must have 0600 permissions");
+    }
+
+    manager.shutdown().await;
+    handle.shutdown().await;
+
+    // Phase 2: Simulate app restart by loading fresh RunManager & PresetStore from disk
+    let presets2 = Arc::new(
+        PresetStore::load_from_dir(store_dir.path().to_path_buf()).expect("reload presets"),
+    );
+    let manager2 = Arc::new(
+        RunManager::load_from_dir_with_cap(store_dir.path().to_path_buf(), 3)
+            .expect("reload run history"),
+    );
+    let handle2 = start_interactive_gui_server(
+        addr,
+        Arc::clone(&manager2),
+        Arc::clone(&presets2),
+        None,
+        None,
+    )
+    .await
+    .expect("start server 2");
+    let base_url2 = handle2.url();
+    let token2 = handle2.session_token().to_string();
+
+    let restored_runs: Vec<CompletedRunSummary> = client
+        .get(format!("{base_url2}/api/runs"))
+        .header("X-RL-Session", &token2)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(restored_runs.len(), 3);
+    assert_eq!(restored_runs[0].run_id, failed_id);
+    assert_eq!(restored_runs[0].phase, TelemetryPhase::Failed);
+    assert!(!restored_runs[0].has_stats);
+    assert_eq!(restored_runs[1].run_id, stopped_id);
+    assert_eq!(restored_runs[1].phase, TelemetryPhase::Stopped);
+    assert!(restored_runs[1].has_stats);
+    assert_eq!(restored_runs[2].run_id, completed_id);
+    assert_eq!(restored_runs[2].phase, TelemetryPhase::Completed);
+    assert!(restored_runs[2].has_stats);
+
+    // Post-restart JSON, CSV, and PDF exports succeed for completed and stopped runs
+    for target_id in [&completed_id, &stopped_id] {
+        let json_resp = client
+            .get(format!("{base_url2}/api/export/json?run_id={target_id}"))
+            .header("X-RL-Session", &token2)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(json_resp.status(), StatusCode::OK);
+        let parsed: JsonReport = json_resp.json().await.unwrap();
+        assert!(parsed.stats.total_requests > 0);
+
+        let csv_resp = client
+            .get(format!("{base_url2}/api/export/csv?run_id={target_id}"))
+            .header("X-RL-Session", &token2)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(csv_resp.status(), StatusCode::OK);
+        let csv_text = csv_resp.text().await.unwrap();
+        assert!(!csv_text.contains("top-secret-persisted"));
+        assert!(csv_text.contains("record_type,timestamp_ms,elapsed_secs"));
+
+        let pdf_resp = client
+            .get(format!("{base_url2}/api/export/pdf?run_id={target_id}"))
+            .header("X-RL-Session", &token2)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(pdf_resp.status(), StatusCode::OK);
+        let pdf_bytes = pdf_resp.bytes().await.unwrap();
+        assert!(pdf_bytes.starts_with(b"%PDF-1.7"));
+    }
+
+    // Failed run without stats returns 404 on export
+    let failed_export = client
+        .get(format!("{base_url2}/api/export/json?run_id={failed_id}"))
+        .header("X-RL-Session", &token2)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(failed_export.status(), StatusCode::NOT_FOUND);
+
+    // Recording a 4th run with cap=3 evicts the oldest run (completed_id)
+    let mut run4_record = manager2.get_run(&failed_id).unwrap();
+    run4_record.run_id = "run-4-evict".to_string();
+    manager2.record_completed_run(run4_record);
+    let after_evict = manager2.list_runs();
+    assert_eq!(after_evict.len(), 3);
+    assert!(!after_evict.iter().any(|r| r.run_id == completed_id));
+
+    manager2.shutdown().await;
+    handle2.shutdown().await;
+
+    // Corrupt run_history.json recovery creates .corrupt backup and starts empty
+    let corrupt_dir = TempDir::new().expect("corrupt dir");
+    std::fs::write(corrupt_dir.path().join("run_history.json"), "{broken-json").unwrap();
+    let recovered = RunManager::load_from_dir(corrupt_dir.path().to_path_buf())
+        .expect("corrupt run_history.json should recover");
+    assert!(recovered.list_runs().is_empty());
+    let has_backup = std::fs::read_dir(corrupt_dir.path())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .any(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("run_history.json.corrupt.")
+        });
+    assert!(has_backup, "expected corrupt run_history.json backup file");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_delete_apis_auth_precedence_and_active_run_isolation() {
+    let mock_server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/work"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string("ok")
+                .set_delay(Duration::from_millis(5)),
+        )
+        .mount(&mock_server)
+        .await;
+
+    let store_dir = TempDir::new().expect("store dir");
+    let presets = Arc::new(
+        PresetStore::load_from_dir(store_dir.path().to_path_buf()).expect("load presets"),
+    );
+    let manager = Arc::new(
+        RunManager::load_from_dir(store_dir.path().to_path_buf()).expect("load manager"),
+    );
+    let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+    let handle = start_interactive_gui_server(
+        addr,
+        Arc::clone(&manager),
+        Arc::clone(&presets),
+        None,
+        None,
+    )
+    .await
+    .expect("start server");
+    let base_url = handle.url();
+    let token = handle.session_token().to_string();
+    let client = local_client(true);
+
+    // 1. Unauthenticated DELETE routes must reject with 401
+    for path in [
+        "/api/runs",
+        "/api/runs/some-id",
+        "/api/presets/recent",
+        "/api/presets/recent/some-id",
+    ] {
+        let resp = client.delete(format!("{base_url}{path}")).send().await.unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::UNAUTHORIZED,
+            "expected 401 for unauthenticated DELETE {path}"
+        );
+    }
+
+    // 2. Create 1 SavedPreset + 2 distinct RecentRunConfigs + 2 archived runs
+    let cfg1 = BenchmarkConfigInput {
+        url: format!("{}/work?n=1", mock_server.uri()),
+        concurrency: 4,
+        duration: "250ms".to_string(),
+        ..Default::default()
+    };
+    let cfg2 = BenchmarkConfigInput {
+        url: format!("{}/work?n=2", mock_server.uri()),
+        concurrency: 5,
+        duration: "250ms".to_string(),
+        ..Default::default()
+    };
+
+    let saved: SavedPreset = client
+        .post(format!("{base_url}/api/presets"))
+        .header("X-RL-Session", &token)
+        .json(&serde_json::json!({
+            "name": "Keep Me",
+            "config": cfg1
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+
+    for (cfg, label) in [(&cfg1, "Run A"), (&cfg2, "Run B")] {
+        let resp = client
+            .post(format!("{base_url}/api/runs"))
+            .header("X-RL-Session", &token)
+            .json(&serde_json::json!({ "config": cfg, "preset_name": label }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::ACCEPTED);
+        let run_id = resp.json::<serde_json::Value>().await.unwrap()["run_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let deadline = Instant::now() + Duration::from_secs(4);
+        loop {
+            if manager.get_run(&run_id).is_some() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "run {run_id} did not finish");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+
+    // 3. Test recent delete & clear routes and verify SavedPreset route precedence
+    let payload_before: PresetsPayload = client
+        .get(format!("{base_url}/api/presets"))
+        .header("X-RL-Session", &token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(payload_before.presets.len(), 1);
+    assert_eq!(payload_before.recent.len(), 2);
+
+    let missing_recent = client
+        .delete(format!("{base_url}/api/presets/recent/does-not-exist"))
+        .header("X-RL-Session", &token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing_recent.status(), StatusCode::NOT_FOUND);
+
+    let first_recent_id = &payload_before.recent[0].id;
+    let del_recent = client
+        .delete(format!("{base_url}/api/presets/recent/{first_recent_id}"))
+        .header("X-RL-Session", &token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del_recent.status(), StatusCode::OK);
+
+    let clear_recent = client
+        .delete(format!("{base_url}/api/presets/recent"))
+        .header("X-RL-Session", &token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(clear_recent.status(), StatusCode::OK);
+    let clear_recent_json: serde_json::Value = clear_recent.json().await.unwrap();
+    assert_eq!(clear_recent_json["deleted"], 1);
+
+    // Saved preset must remain intact and deletable via /api/presets/{id}
+    let payload_after_clear = presets.list();
+    assert!(payload_after_clear.recent.is_empty());
+    assert_eq!(payload_after_clear.presets.len(), 1);
+    assert_eq!(payload_after_clear.presets[0].id, saved.id);
+
+    let del_saved = client
+        .delete(format!("{base_url}/api/presets/{}", saved.id))
+        .header("X-RL-Session", &token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del_saved.status(), StatusCode::OK);
+    assert!(presets.list().presets.is_empty());
+
+    // 4. Active run isolation: start a long run and delete/clear archived runs while it is active
+    let long_cfg = BenchmarkConfigInput {
+        url: format!("{}/work", mock_server.uri()),
+        concurrency: 4,
+        duration: "10s".to_string(),
+        ..Default::default()
+    };
+    let start_active = client
+        .post(format!("{base_url}/api/runs"))
+        .header("X-RL-Session", &token)
+        .json(&serde_json::json!({ "config": long_cfg }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(start_active.status(), StatusCode::ACCEPTED);
+    let active_id = start_active.json::<serde_json::Value>().await.unwrap()["run_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    // Deleting active_id from archived history returns 404 and does NOT cancel active run
+    let del_active = client
+        .delete(format!("{base_url}/api/runs/{active_id}"))
+        .header("X-RL-Session", &token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del_active.status(), StatusCode::NOT_FOUND);
+
+    let runs_before_del = manager.list_runs();
+    assert_eq!(runs_before_del.len(), 2);
+    let archived_id = runs_before_del[0].run_id.clone();
+
+    let del_one = client
+        .delete(format!("{base_url}/api/runs/{archived_id}"))
+        .header("X-RL-Session", &token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del_one.status(), StatusCode::OK);
+    assert_eq!(manager.list_runs().len(), 1);
+
+    let clear_runs = client
+        .delete(format!("{base_url}/api/runs"))
+        .header("X-RL-Session", &token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(clear_runs.status(), StatusCode::OK);
+    assert_eq!(clear_runs.json::<serde_json::Value>().await.unwrap()["deleted"], 1);
+    assert!(manager.list_runs().is_empty());
+
+    // Active run must still be running!
+    let meta_during: MetaResponse = client
+        .get(format!("{base_url}/api/meta"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(meta_during.run_id.as_deref(), Some(active_id.as_str()));
+    assert!(matches!(
+        meta_during.phase,
+        TelemetryPhase::RampingUp | TelemetryPhase::Running
+    ));
+
+    // Stop active run and confirm it completes cleanly as Stopped and persists to disk
+    let stop_resp = client
+        .post(format!("{base_url}/api/stop"))
+        .header("X-RL-Session", &token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stop_resp.status(), StatusCode::OK);
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if let Some(rec) = manager.get_run(&active_id) {
+            assert_eq!(rec.meta.phase, TelemetryPhase::Stopped);
+            assert!(rec.stats.is_some());
+            break;
+        }
+        assert!(Instant::now() < deadline, "active run did not finish after stop");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    manager.shutdown().await;
+    handle.shutdown().await;
+
+    // Reload from disk: only the newly stopped active run should remain persisted
+    let reloaded = RunManager::load_from_dir(store_dir.path().to_path_buf()).unwrap();
+    let reloaded_runs = reloaded.list_runs();
+    assert_eq!(reloaded_runs.len(), 1);
+    assert_eq!(reloaded_runs[0].run_id, active_id);
+    assert_eq!(reloaded_runs[0].phase, TelemetryPhase::Stopped);
+    let _ = RequestMode::Single;
 }

@@ -164,3 +164,85 @@ fn test_format_cli_command_redaction_and_file_body() {
     assert!(raw_cmd.contains("super-secret-token"));
     assert!(raw_cmd.contains("pass123"));
 }
+
+#[test]
+fn test_preset_store_delete_recent_clear_recent_and_redaction() {
+    let dir = TempDir::new().expect("temp dir");
+    let store = PresetStore::load_from_dir(dir.path().to_path_buf()).expect("load store");
+
+    let secret_cfg = sample_input("https://svc_user:pass123@api.example.com/v1/orders");
+    let preset = store
+        .create(PresetUpsertRequest {
+            name: "Secret Preset".to_string(),
+            description: Some("Contains auth".to_string()),
+            config: secret_cfg.clone(),
+        })
+        .expect("create preset");
+
+    let recent_a = sample_input("https://svc_user:pass123@api.example.com/v1/recent-a");
+    let recent_b = sample_input("https://api.example.com/v1/recent-b");
+    store
+        .record_recent(recent_a, Some(preset.name.clone()))
+        .expect("record recent a");
+    store
+        .record_recent(recent_b.clone(), None)
+        .expect("record recent b");
+
+    // Redacted listing must mask sensitive headers and URL userinfo across presets and recents
+    let redacted = store.list_redacted();
+    assert_eq!(redacted.presets.len(), 1);
+    assert_eq!(redacted.recent.len(), 2);
+    assert!(!redacted.presets[0].config.url.contains("pass123"));
+    assert_eq!(
+        redacted.presets[0].config.headers[0].value,
+        "[REDACTED]"
+    );
+    assert!(!redacted.recent[1].config.url.contains("pass123"));
+    assert_eq!(
+        redacted.recent[1].config.headers[0].value,
+        "[REDACTED]"
+    );
+
+    // Raw list still preserves entries; delete_recent removes only the targeted recent config
+    let list_before = store.list();
+    let target_recent_id = list_before.recent[0].id.clone();
+    assert!(!store
+        .delete_recent("recent-nonexistent")
+        .expect("missing recent delete returns false"));
+    assert!(store
+        .delete_recent(&target_recent_id)
+        .expect("delete_recent should succeed"));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(store.file_path())
+            .expect("presets.json metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "presets.json must maintain 0600 permissions");
+    }
+
+    let reloaded = PresetStore::load_from_dir(dir.path().to_path_buf()).expect("reload store");
+    let after_del = reloaded.list();
+    assert_eq!(after_del.presets.len(), 1);
+    assert_eq!(after_del.recent.len(), 1);
+    assert_ne!(after_del.recent[0].id, target_recent_id);
+
+    // clear_recent removes all remaining recent entries while preserving SavedPresets
+    assert_eq!(reloaded.clear_recent().expect("clear_recent"), 1);
+    assert_eq!(
+        reloaded
+            .clear_recent()
+            .expect("clear_recent on empty returns 0"),
+        0
+    );
+
+    let reloaded_after_clear =
+        PresetStore::load_from_dir(dir.path().to_path_buf()).expect("reload after clear");
+    let after_clear = reloaded_after_clear.list();
+    assert!(after_clear.recent.is_empty());
+    assert_eq!(after_clear.presets.len(), 1);
+    assert_eq!(after_clear.presets[0].id, preset.id);
+}

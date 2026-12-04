@@ -14,9 +14,10 @@ pub use interactive::{
     NativeDialogRequest,
 };
 pub use manager::{
-    CompletedRunRecord, CompletedRunSummary, RunLifecycleEvent, RunManager, RunManagerError,
+    CompletedRunRecord, CompletedRunSummary, RunHistoryPayload, RunLifecycleEvent, RunManager,
+    RunManagerError, RUN_HISTORY_FILENAME,
 };
 pub use server::{
-    open_browser_url, start_gui_server, start_interactive_gui_server, GuiServerHandle,
-    InteractiveServerHandle,
+    open_browser_url, start_gui_server, start_gui_server_with_stores,
+    start_interactive_gui_server, GuiServerHandle, InteractiveServerHandle,
 };

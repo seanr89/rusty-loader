@@ -258,7 +258,8 @@ rusty-loader --ui-serve --gui-open
 
 - **Configuration Builder & Presets:** Configure target URL, HTTP method, concurrency, duration, ramp-up, timeout, repeatable headers (with masked sensitive values), and inline/file payloads via a native macOS file picker. Save and select reusable presets or recent runs stored with `0600` permissions at `~/Library/Application Support/rusty-loader/presets.json` (overridable via `RUSTY_LOADER_CONFIG_DIR`).
 - **Sequence Studio (Ordered Multi-Step API Sequences):** Switch from **Live Monitor** to the full-width **Sequence Studio** screen in the top bar (or click **Convert to Multi-Step Sequence…**) to build, reorder, review, dry-run (1 VU with secret redaction), import/export JSON, and benchmark stacked user journeys (`Login` → `Create` → `Checkout`).
-- **Multi-Run Telemetry & Comparison:** Start and gracefully stop sequential runs (`Cmd+Enter` / `Cmd+.`) while streaming real-time KPIs, Canvas 2D charts (throughput/VUs, windowed HDR latency percentiles, status/error classes), per-step & journey completion tables, cumulative HDR summaries, native JSON/CSV/PDF report saving, and two-run delta comparisons. Use the **KPI Refresh** selector (**Live** / **5s** / **10s**, persisted in `localStorage`) above the KPI cards to control how often **Live Throughput** and **Window Latency (p50 / p95 / p99)** update without altering `250ms` chart or export fidelity.
+- **History & Configurations Workspace:** Switch to **History & Configurations** in the top bar (`--desktop`, `--ui-serve`, and read-only `--gui`) to browse persisted run statuses (**Completed**, **Stopped**, **Failed**) saved with `0600` atomic writes alongside `presets.json` in `run_history.json`, filter/search runs, inspect or compare any two runs, export **JSON** / **CSV** / **PDF** reports for any historical run (including runs restored across restarts), promote recent configurations into saved presets, and delete individual items or bulk-clear run history / recent configurations with inline confirmation without affecting active runs.
+- **Multi-Run Telemetry & Clear View:** Start and gracefully stop sequential runs (`Cmd+Enter` / `Cmd+.`) while streaming real-time KPIs, Canvas 2D charts (throughput/VUs, windowed HDR latency percentiles, status/error classes), per-step & journey completion tables, and cumulative HDR summaries. Use the **KPI Refresh** selector (**Live** / **5s** / **10s**, persisted in `localStorage`) to control how often **Live Throughput** and **Window Latency (p50 / p95 / p99)** update without altering `250ms` chart or export fidelity, and click **Clear View** on the Live Monitor toolbar to return the telemetry view to an idle state without deleting saved configurations or run history.
 
 ---
 
@@ -329,11 +330,14 @@ rusty-loader --url "https://api.example.com/v1/ping" --concurrency 50 --duration
 | `/api/about` | `GET` | Application name, current version (`CARGO_PKG_VERSION`), and latest versioned release entry |
 | `/api/changelog` | `GET` | Structured release list and raw embedded `CHANGELOG.md` markdown |
 | `/api/history` | `GET` | Chronological ring buffer of historical `TelemetrySnapshot` ticks (`t = 0` hydration) |
+| `/api/runs` | `GET` | Read-only summaries of persisted benchmark runs (`--gui` mode; full CRUD in `--desktop`/`--ui-serve`) |
+| `/api/runs/{id}` | `GET` | Detailed archived `CompletedRunRecord` by `run_id` |
+| `/api/presets` | `GET` | Redacted saved presets and recent run configurations |
 | `/api/stream` | `GET` | Server-Sent Events (`snapshot` every `250ms` + final `complete` event with `BenchmarkStats`) |
 | `/api/stop` | `POST` | Triggers graceful `CancellationToken` drain and partial summary generation |
-| `/api/export/json` | `GET` | Downloads `rusty-loader-report.json` with redacted headers |
-| `/api/export/csv` | `GET` | Downloads `rusty-loader-report.csv` (`250ms` ticks + summary row, redacted) |
-| `/api/export/pdf` | `GET` | Downloads `rusty-loader-report.pdf` (offline vector summary & charts, redacted) |
+| `/api/export/json` | `GET` | Downloads `rusty-loader-report.json` with redacted headers (supports `?run_id=`) |
+| `/api/export/csv` | `GET` | Downloads `rusty-loader-report.csv` (`250ms` ticks + summary row, redacted; supports `?run_id=`) |
+| `/api/export/pdf` | `GET` | Downloads `rusty-loader-report.pdf` (offline vector summary & charts, redacted; supports `?run_id=`) |
 
 #### Sample JSON Report Schema
 ```json
