@@ -469,7 +469,7 @@ code,
 .kpi-toolbar {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: space-between;
   gap: 0.75rem;
   flex-wrap: wrap;
 }
@@ -1141,6 +1141,22 @@ dialog::backdrop {
   color: var(--badge-err-fg);
 }
 
+.badge-stopped {
+  background: var(--badge-warn-bg);
+  color: var(--badge-warn-fg);
+}
+
+.badge-preset {
+  background: var(--badge-ok-bg);
+  color: var(--badge-ok-fg);
+}
+
+.badge-recent {
+  background: var(--surface-elevated);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-subtle);
+}
+
 .notice-error {
   background: var(--badge-err-bg);
   color: var(--badge-err-fg);
@@ -1407,18 +1423,125 @@ textarea.control-input {
 
 .table-history {
   --label-1: "Cmp";
-  --label-2: "Target / Preset";
-  --label-3: "VUs";
-  --label-4: "Avg RPS";
-  --label-5: "Latency";
-  --label-6: "Error %";
+  --label-2: "Status";
+  --label-3: "Timestamp";
+  --label-4: "Target / Preset";
+  --label-5: "Load";
+  --label-6: "Reqs / RPS";
+  --label-7: "Latency";
+  --label-8: "Error %";
+  --label-9: "Actions";
+}
+
+.table-configs {
+  --label-1: "Type";
+  --label-2: "Name / Notes";
+  --label-3: "Mode";
+  --label-4: "Target / Summary";
+  --label-5: "Workload";
+  --label-6: "Timestamp";
   --label-7: "Actions";
 }
 
 .history-actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 0.35rem;
+}
+
+.history-configs-view {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.history-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.history-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.65rem;
+  flex: 1 1 360px;
+}
+
+.history-filters .field {
+  min-inline-size: 155px;
+}
+
+.history-search-input {
+  min-inline-size: 240px;
+}
+
+.history-toolbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.inline-confirm-row {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+
+.history-row-confirm {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.15rem 0.35rem;
+  border-radius: 7px;
+  background: var(--surface-muted);
+  border: 1px solid var(--border-strong);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.history-target-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 0.22rem;
+  max-inline-size: 340px;
+  word-break: break-word;
+}
+
+.history-target-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.history-error-note {
+  font-size: 0.74rem;
+  color: var(--badge-err-fg);
+  font-weight: 600;
+}
+
+.history-meta-sub {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+}
+
+.compare-strip-header {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-secondary);
 }
 
 @media (max-width: 1040px) {

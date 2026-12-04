@@ -13,7 +13,7 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use futures_util::stream::{self, Stream};
 use serde::{Deserialize, Serialize};
@@ -181,13 +181,15 @@ pub fn build_interactive_router(state: InteractiveState) -> Router {
     let protected = Router::new()
         .route("/api/runs/validate", post(post_validate_run))
         .route("/api/scenarios/dry-run", post(post_dry_run_scenario))
-        .route("/api/runs", get(get_runs).post(post_start_run))
-        .route("/api/runs/{id}", get(get_run_detail))
+        .route("/api/runs", get(get_runs).post(post_start_run).delete(delete_all_runs))
+        .route("/api/runs/{id}", get(get_run_detail).delete(delete_run))
         .route("/api/stop", post(post_stop_run))
         .route("/api/export/json", get(export_interactive_json))
         .route("/api/export/csv", get(export_interactive_csv))
         .route("/api/export/pdf", get(export_interactive_pdf))
         .route("/api/presets", get(get_presets).post(post_create_preset))
+        .route("/api/presets/recent", delete(delete_all_recent_presets))
+        .route("/api/presets/recent/{id}", delete(delete_recent_preset))
         .route(
             "/api/presets/{id}",
             put(put_update_preset).delete(delete_preset),
@@ -492,6 +494,23 @@ async fn get_run_detail(
     }
 }
 
+async fn delete_run(State(state): State<InteractiveState>, Path(id): Path<String>) -> Response {
+    if state.manager.delete_run(&id) {
+        Json(serde_json::json!({ "deleted": true, "run_id": id })).into_response()
+    } else {
+        (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": format!("run '{id}' not found") })),
+        )
+            .into_response()
+    }
+}
+
+async fn delete_all_runs(State(state): State<InteractiveState>) -> Response {
+    let deleted = state.manager.clear_history();
+    Json(serde_json::json!({ "deleted": deleted })).into_response()
+}
+
 async fn export_interactive_format(
     state: &InteractiveState,
     run_id: Option<&str>,
@@ -578,6 +597,36 @@ async fn delete_preset(
             Json(serde_json::json!({ "error": format!("preset '{id}' not found") })),
         )
             .into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn delete_recent_preset(
+    State(state): State<InteractiveState>,
+    Path(id): Path<String>,
+) -> Response {
+    match state.presets.delete_recent(&id) {
+        Ok(true) => Json(serde_json::json!({ "deleted": true, "id": id })).into_response(),
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": format!("recent configuration '{id}' not found") })),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn delete_all_recent_presets(State(state): State<InteractiveState>) -> Response {
+    match state.presets.clear_recent() {
+        Ok(deleted) => Json(serde_json::json!({ "deleted": deleted })).into_response(),
         Err(err) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": err.to_string() })),

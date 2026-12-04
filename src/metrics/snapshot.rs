@@ -28,6 +28,7 @@ pub enum TelemetryPhase {
     Running,
     Draining,
     Completed,
+    Stopped,
     Failed,
 }
 

@@ -12,7 +12,9 @@ use reqwest::Url;
 use serde::{Deserialize, Serialize};
 
 use crate::cli::HttpMethod;
-use crate::config::{is_sensitive_header, sanitize_url, BenchmarkConfigInput, BodyMode};
+use crate::config::{
+    is_sensitive_header, redact_config_input, sanitize_url, BenchmarkConfigInput, BodyMode,
+};
 use crate::scenario::RequestMode;
 
 /// Maximum number of recent run configurations retained in local storage.
@@ -87,12 +89,7 @@ impl PresetStore {
                             "Warning: failed to parse '{}': {err}; starting with empty presets store.",
                             file_path.display()
                         );
-                        let backup_name = format!(
-                            "{}.corrupt.{}",
-                            PRESETS_FILENAME,
-                            Utc::now().timestamp_millis()
-                        );
-                        let _ = fs::rename(&file_path, dir.join(backup_name));
+                        backup_corrupt_file(&dir, &file_path, PRESETS_FILENAME);
                         PresetsPayload::default()
                     }
                 },
@@ -127,6 +124,18 @@ impl PresetStore {
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
+    }
+
+    /// Returns a snapshot of all saved presets and recent run configurations with secrets redacted.
+    pub fn list_redacted(&self) -> PresetsPayload {
+        let mut payload = self.list();
+        for preset in &mut payload.presets {
+            preset.config = redact_config_input(&preset.config);
+        }
+        for recent in &mut payload.recent {
+            recent.config = redact_config_input(&recent.config);
+        }
+        payload
     }
 
     /// Creates and persists a new [`SavedPreset`].
@@ -197,6 +206,37 @@ impl PresetStore {
         Ok(true)
     }
 
+    /// Deletes a single recent run configuration by `id` without touching saved presets.
+    pub fn delete_recent(&self, id: &str) -> Result<bool> {
+        let mut guard = self
+            .data
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let before = guard.recent.len();
+        guard.recent.retain(|r| r.id != id);
+        if guard.recent.len() == before {
+            return Ok(false);
+        }
+
+        self.persist_locked(&guard)?;
+        Ok(true)
+    }
+
+    /// Clears all recent run configurations without touching saved presets, returning the removed count.
+    pub fn clear_recent(&self) -> Result<usize> {
+        let mut guard = self
+            .data
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let removed = guard.recent.len();
+        if removed == 0 {
+            return Ok(0);
+        }
+        guard.recent.clear();
+        self.persist_locked(&guard)?;
+        Ok(removed)
+    }
+
     /// Records a recently executed configuration, deduplicating identical configs and capping at [`MAX_RECENT_CONFIGS`].
     pub fn record_recent(
         &self,
@@ -225,52 +265,67 @@ impl PresetStore {
     }
 
     fn persist_locked(&self, payload: &PresetsPayload) -> Result<()> {
-        ensure_secure_dir(&self.dir)?;
-
-        let json = serde_json::to_string_pretty(payload)
-            .context("failed to serialize presets store payload")?;
-
-        let seq = self.seq.fetch_add(1, Ordering::Relaxed);
-        let tmp_path = self.dir.join(format!(
-            ".{}.tmp.{}.{}",
+        write_json_atomic(
+            &self.dir,
+            &self.file_path,
             PRESETS_FILENAME,
-            std::process::id(),
-            seq
-        ));
+            &self.seq,
+            payload,
+        )
+    }
+}
 
-        let write_result = (|| -> Result<()> {
-            let mut opts = OpenOptions::new();
-            opts.create_new(true).write(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                opts.mode(0o600);
-            }
+pub(crate) fn backup_corrupt_file(dir: &Path, file_path: &Path, filename: &str) {
+    let backup_name = format!("{filename}.corrupt.{}", Utc::now().timestamp_millis());
+    let _ = fs::rename(file_path, dir.join(backup_name));
+}
 
-            let mut file = opts
-                .open(&tmp_path)
-                .with_context(|| format!("failed to create temp file '{}'", tmp_path.display()))?;
-            file.write_all(json.as_bytes())
-                .with_context(|| format!("failed to write '{}'", tmp_path.display()))?;
-            file.sync_all()
-                .with_context(|| format!("failed to sync '{}'", tmp_path.display()))?;
-            drop(file);
+pub(crate) fn write_json_atomic<T: Serialize>(
+    dir: &Path,
+    target_path: &Path,
+    filename: &str,
+    seq: &AtomicU64,
+    payload: &T,
+) -> Result<()> {
+    ensure_secure_dir(dir)?;
 
-            fs::rename(&tmp_path, &self.file_path).with_context(|| {
-                format!(
-                    "failed to replace presets file '{}'",
-                    self.file_path.display()
-                )
-            })?;
-            Ok(())
-        })();
+    let json =
+        serde_json::to_string_pretty(payload).context("failed to serialize JSON store payload")?;
 
-        if write_result.is_err() {
-            let _ = fs::remove_file(&tmp_path);
+    let seq_num = seq.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = dir.join(format!(
+        ".{filename}.tmp.{}.{seq_num}",
+        std::process::id(),
+    ));
+
+    let write_result = (|| -> Result<()> {
+        let mut opts = OpenOptions::new();
+        opts.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
         }
 
-        write_result
+        let mut file = opts
+            .open(&tmp_path)
+            .with_context(|| format!("failed to create temp file '{}'", tmp_path.display()))?;
+        file.write_all(json.as_bytes())
+            .with_context(|| format!("failed to write '{}'", tmp_path.display()))?;
+        file.sync_all()
+            .with_context(|| format!("failed to sync '{}'", tmp_path.display()))?;
+        drop(file);
+
+        fs::rename(&tmp_path, target_path)
+            .with_context(|| format!("failed to replace '{}'", target_path.display()))?;
+        Ok(())
+    })();
+
+    if write_result.is_err() {
+        let _ = fs::remove_file(&tmp_path);
     }
+
+    write_result
 }
 
 /// Formats a [`BenchmarkConfigInput`] as an equivalent shell-escaped `rusty-loader` CLI command.
@@ -392,7 +447,8 @@ pub fn format_cli_command(input: &BenchmarkConfigInput, redact_secrets: bool) ->
     parts.join(" ")
 }
 
-fn default_config_dir() -> PathBuf {
+/// Resolves the platform configuration directory (`RUSTY_LOADER_CONFIG_DIR` or OS standard app dir).
+pub fn default_config_dir() -> PathBuf {
     if let Some(override_dir) = std::env::var_os(CONFIG_DIR_OVERRIDE_ENV) {
         if !override_dir.is_empty() {
             return PathBuf::from(override_dir);

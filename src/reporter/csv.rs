@@ -61,6 +61,7 @@ fn phase_label(phase: TelemetryPhase) -> &'static str {
         TelemetryPhase::Running => "running",
         TelemetryPhase::Draining => "draining",
         TelemetryPhase::Completed => "completed",
+        TelemetryPhase::Stopped => "stopped",
         TelemetryPhase::Failed => "failed",
     }
 }

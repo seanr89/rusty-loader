@@ -100,6 +100,10 @@
             Sequence Studio
             <span id="nav-step-count" class="nav-count-pill" hidden>0</span>
           </button>
+          <button type="button" id="nav-history-configs" class="view-switch-btn" data-view="history">
+            History &amp; Configurations
+            <span id="nav-history-count" class="nav-count-pill" hidden>0</span>
+          </button>
         </nav>
 
         <div class="progress-cluster" aria-label="Benchmark progress">
@@ -382,6 +386,9 @@
 
       <main class="dashboard-main">
         <div class="kpi-toolbar">
+          <button id="clear-view-btn" type="button" class="btn btn-secondary btn-sm" title="Reset telemetry cards, charts, summary, and tables to idle without deleting saved configurations or run history">
+            Clear View
+          </button>
           <div class="kpi-refresh-control" role="radiogroup" aria-labelledby="kpi-refresh-label">
             <span id="kpi-refresh-label" class="kpi-refresh-label">KPI Refresh</span>
             <div class="kpi-refresh-group">
@@ -635,46 +642,6 @@
               </table>
             </div>
           </article>
-        </section>
-
-        <section id="run-history-panel" class="panel" hidden aria-labelledby="run-history-heading">
-          <div class="panel-header">
-            <div>
-              <h2 id="run-history-heading">Session Run History &amp; Comparison</h2>
-              <p class="panel-subtitle">Inspect past runs, reload settings, or select two runs to compare deltas</p>
-            </div>
-            <span class="panel-meta" id="run-history-count">0 runs</span>
-          </div>
-
-          <div id="run-compare-panel" class="compare-strip" hidden aria-label="Run Comparison Deltas"></div>
-
-          <div tabindex="0" role="region" aria-labelledby="run-history-heading" class="table-wrapper">
-            <table class="data-table table-history">
-              <caption class="sr-only">Session Run History</caption>
-              <thead>
-                <tr>
-                  <th scope="col">Cmp</th>
-                  <th scope="col">Target / Preset</th>
-                  <th scope="col">VUs</th>
-                  <th scope="col">Avg RPS</th>
-                  <th scope="col">p50 / p95 / p99</th>
-                  <th scope="col">Error %</th>
-                  <th scope="col">Actions</th>
-                </tr>
-              </thead>
-              <tbody id="run-history-body">
-                <tr>
-                  <th scope="row">--</th>
-                  <td>No runs recorded yet</td>
-                  <td>--</td>
-                  <td>--</td>
-                  <td>--</td>
-                  <td>--</td>
-                  <td>--</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
         </section>
       </main>
     </div>
@@ -1019,6 +986,186 @@
           </div>
         </section>
       </div>
+    </section>
+
+    <section id="history-configs-view" class="history-configs-view" hidden aria-label="History and Configurations">
+      <section class="panel">
+        <div class="panel-header">
+          <div>
+            <h2 id="history-workspace-heading">History &amp; Configurations</h2>
+            <p class="panel-subtitle">Persisted benchmark runs, statuses, per-run JSON/CSV/PDF exports, saved presets, and recent configurations</p>
+          </div>
+          <span class="panel-meta" id="run-history-count">0 runs</span>
+        </div>
+
+        <div id="history-readonly-banner" class="notice-banner" hidden role="status">
+          Read-only CLI monitor mode: completed runs and redacted configurations are available to inspect and export. Launch with <code>--desktop</code> or <code>--ui-serve</code> to edit or delete stored items.
+        </div>
+
+        <div class="tabs-container">
+          <div id="history-sub-tablist" focusgroup="tablist nomemory" role="tablist" aria-label="History and Configurations Sections" class="tablist">
+            <button type="button" role="tab" id="tab-history-runs" aria-selected="true" focusgroupstart data-history-tab="runs" tabindex="0">
+              Completed Runs &amp; Statuses
+              <span id="history-runs-tab-count" class="nav-count-pill">0</span>
+            </button>
+            <button type="button" role="tab" id="tab-history-configs" aria-selected="false" data-history-tab="configs" tabindex="-1">
+              Previous Configurations
+              <span id="history-configs-tab-count" class="nav-count-pill">0</span>
+            </button>
+          </div>
+
+          <div id="history-panel-runs" role="tabpanel" aria-labelledby="tab-history-runs" class="tabpanel">
+            <div class="tabpanel-inner">
+              <div class="history-toolbar">
+                <div class="history-filters">
+                  <div class="field">
+                    <label for="history-run-search">Filter Runs</label>
+                    <input id="history-run-search" type="search" class="control-input history-search-input" placeholder="Search URL, sequence, preset, or error">
+                  </div>
+                  <div class="field">
+                    <label for="history-status-filter">Status</label>
+                    <select id="history-status-filter" class="control-input">
+                      <option value="all">All Statuses</option>
+                      <option value="completed">Completed</option>
+                      <option value="stopped">Stopped</option>
+                      <option value="failed">Failed</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="history-toolbar-actions">
+                  <span id="history-runs-summary-meta" class="panel-meta">0 runs</span>
+                  <button id="history-clear-runs-btn" type="button" class="btn btn-secondary btn-sm" disabled>
+                    Clear All History
+                  </button>
+                </div>
+              </div>
+
+              <div id="history-clear-runs-confirm" class="inline-confirm inline-confirm-row" hidden role="alertdialog" aria-labelledby="history-clear-runs-confirm-text">
+                <span id="history-clear-runs-confirm-text">Clear all persisted run history? Any currently running test will continue unaffected.</span>
+                <div class="button-group">
+                  <button id="history-clear-runs-confirm-btn" type="button" class="btn btn-danger btn-sm">Confirm Clear</button>
+                  <button id="history-clear-runs-cancel-btn" type="button" class="btn btn-secondary btn-sm">Cancel</button>
+                </div>
+              </div>
+
+              <div id="run-compare-panel" class="compare-strip" hidden aria-label="Run Comparison Deltas"></div>
+
+              <div tabindex="0" role="region" aria-labelledby="tab-history-runs" class="table-wrapper">
+                <table id="history-runs-table" class="data-table table-history">
+                  <caption class="sr-only">Persisted Run History and Statuses</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">Cmp</th>
+                      <th scope="col">Status</th>
+                      <th scope="col">Timestamp</th>
+                      <th scope="col">Target / Preset</th>
+                      <th scope="col">Load</th>
+                      <th scope="col">Reqs / Avg RPS</th>
+                      <th scope="col">p50 / p95 / p99</th>
+                      <th scope="col">Error %</th>
+                      <th scope="col">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody id="run-history-body">
+                    <tr>
+                      <th scope="row">--</th>
+                      <td>--</td>
+                      <td>--</td>
+                      <td>No runs recorded yet</td>
+                      <td>--</td>
+                      <td>--</td>
+                      <td>--</td>
+                      <td>--</td>
+                      <td>--</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <div id="history-panel-configs" role="tabpanel" aria-labelledby="tab-history-configs" class="tabpanel" hidden>
+            <div class="tabpanel-inner">
+              <div class="history-toolbar">
+                <div class="history-filters">
+                  <div class="field">
+                    <label for="history-config-search">Filter Configurations</label>
+                    <input id="history-config-search" type="search" class="control-input history-search-input" placeholder="Search preset name, URL, or sequence">
+                  </div>
+                  <div class="field">
+                    <label for="history-config-kind-filter">Type</label>
+                    <select id="history-config-kind-filter" class="control-input">
+                      <option value="all">All Configurations</option>
+                      <option value="preset">Saved Presets</option>
+                      <option value="recent">Recent Runs</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="history-toolbar-actions">
+                  <span id="history-configs-summary-meta" class="panel-meta">0 configurations</span>
+                  <button id="history-clear-recent-btn" type="button" class="btn btn-secondary btn-sm" disabled>
+                    Clear All Recent
+                  </button>
+                </div>
+              </div>
+
+              <div id="history-clear-recent-confirm" class="inline-confirm inline-confirm-row" hidden role="alertdialog" aria-labelledby="history-clear-recent-confirm-text">
+                <span id="history-clear-recent-confirm-text">Clear all recent run configurations? Saved presets will be preserved.</span>
+                <div class="button-group">
+                  <button id="history-clear-recent-confirm-btn" type="button" class="btn btn-danger btn-sm">Confirm Clear Recent</button>
+                  <button id="history-clear-recent-cancel-btn" type="button" class="btn btn-secondary btn-sm">Cancel</button>
+                </div>
+              </div>
+
+              <div id="history-save-preset-panel" class="preset-save-panel" hidden>
+                <div class="workload-grid">
+                  <div class="field">
+                    <label for="history-save-preset-name">Save Recent Configuration as Preset</label>
+                    <input id="history-save-preset-name" type="text" class="control-input" placeholder="e.g. Prod API Smoke 50 VUs">
+                  </div>
+                  <div class="field">
+                    <label for="history-save-preset-desc">Notes (optional)</label>
+                    <input id="history-save-preset-desc" type="text" class="control-input" placeholder="Environment or SLA notes">
+                  </div>
+                </div>
+                <div id="history-save-preset-error" class="notice-banner notice-error" hidden role="alert"></div>
+                <div class="button-group">
+                  <button id="history-save-preset-commit-btn" type="button" class="btn btn-primary btn-sm">Save Preset</button>
+                  <button id="history-save-preset-cancel-btn" type="button" class="btn btn-secondary btn-sm">Cancel</button>
+                </div>
+              </div>
+
+              <div tabindex="0" role="region" aria-labelledby="tab-history-configs" class="table-wrapper">
+                <table id="history-configs-table" class="data-table table-configs">
+                  <caption class="sr-only">Saved Presets and Recent Configurations</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">Type</th>
+                      <th scope="col">Name / Notes</th>
+                      <th scope="col">Mode</th>
+                      <th scope="col">Target / Summary</th>
+                      <th scope="col">Workload</th>
+                      <th scope="col">Timestamp</th>
+                      <th scope="col">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody id="history-configs-body">
+                    <tr>
+                      <th scope="row">--</th>
+                      <td>No configurations saved yet</td>
+                      <td>--</td>
+                      <td>--</td>
+                      <td>--</td>
+                      <td>--</td>
+                      <td>--</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
     </section>
   </div>
 
