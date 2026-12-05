@@ -192,6 +192,11 @@ async fn test_gui_static_assets_and_meta_header_redaction() {
     assert!(html.contains(r#"id="history-clear-runs-btn""#));
     assert!(html.contains(r#"id="history-clear-recent-btn""#));
     assert!(html.contains(r#"id="history-configs-body""#));
+    assert!(html.contains(r#"id="about-runtime-meta""#));
+    assert!(html.contains(r#"id="about-changelog-search""#));
+    assert!(html.contains(r#"id="about-changelog-category""#));
+    assert!(html.contains(r#"id="about-changelog-version""#));
+    assert!(html.contains(r#"id="about-changelog-container""#));
     assert!(!html.contains("https://"));
     assert!(!html.contains("http://"));
 
@@ -207,6 +212,8 @@ async fn test_gui_static_assets_and_meta_header_redaction() {
     assert!(css.contains(".kpi-cadence-pill"));
     assert!(css.contains(".history-configs-view"));
     assert!(css.contains(".badge-stopped"));
+    assert!(css.contains(".changelog-scope-pill"));
+    assert!(css.contains(".release-category-pill"));
     assert!(!css.contains("https://"));
     assert!(!css.contains("http://"));
 
@@ -225,7 +232,10 @@ async fn test_gui_static_assets_and_meta_header_redaction() {
     assert!(js.contains("clearMonitorView"));
     assert!(js.contains("deleteRunById"));
     assert!(js.contains("clearAllRunHistory"));
+    assert!(js.contains("appendFormattedInlineText"));
+    assert!(js.contains("renderFullChangelog"));
     assert!(!js.contains("window.confirm("));
+    assert!(!js.contains("innerHTML"));
     assert!(!js.contains("https://"));
     assert!(!js.contains("http://"));
 
@@ -276,11 +286,15 @@ async fn test_gui_static_assets_and_meta_header_redaction() {
     let about: AboutPayload = about_resp.json().await.expect("valid AboutPayload JSON");
     assert_eq!(about.name, APP_NAME);
     assert_eq!(about.version, APP_VERSION);
+    assert!(about.release_count > 0);
+    assert!(!about.os.is_empty());
+    assert!(!about.arch.is_empty());
     let latest = about
         .latest_change
         .expect("latest_change should be populated from embedded CHANGELOG.md");
     assert_eq!(latest.version, APP_VERSION);
     assert!(!latest.notes.is_empty());
+    assert!(!latest.sections.is_empty());
 
     let changelog_resp = client
         .get(format!("{base_url}/api/changelog"))
@@ -296,6 +310,7 @@ async fn test_gui_static_assets_and_meta_header_redaction() {
     assert!(changelog.raw_markdown.contains("# Changelog"));
     assert!(!changelog.releases.is_empty());
     assert_eq!(changelog.releases[0].version, latest.version);
+    assert!(!changelog.releases[0].sections.is_empty());
 
     // Verify About dialog markup exists in index.html
     assert!(html.contains(r#"id="about-dialog""#));

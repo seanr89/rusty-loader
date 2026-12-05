@@ -5,24 +5,43 @@ All notable changes to `rusty-loader` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.2.0] - 2026-11-21
+## [Unreleased]
+
+<!-- next-version: 1.0.0 -->
+Major `v1.0.0` milestone bringing the native macOS desktop workbench, ordered multi-step API sequences, persistent run history & configurations, offline PDF/CSV exports, and an upgraded structured About & Changelog experience.
 
 ### Features
-- automate versioning on main merges, embed CHANGELOG, and add About screen (#5) (`ca320e0`)
-- **gui**: add embedded real-time web monitoring dashboard module and update lib structure (`e62c5b7`)
-- **gui**: implement real-time embedded web monitoring dashboard (#3) (`61db939`)
-- implement rusty-loader high-performance API load testing CLI (`bf8bb07`)
+- **gui**: Dedicated **History & Configurations** workspace screen (`--desktop`, `--ui-serve`, read-only `--gui`) with persistent `run_history.json` (`0600` atomic writes), `Completed` / `Stopped` / `Failed` status tracking, post-restart JSON/CSV/PDF exports, single/bulk inline-confirmed deletes, and Live Monitor **Clear View** (#22)
+- **changelog**: Standalone enriched changelog generator (`scripts/generate_changelog.py`), structured Rust parser (`src/changelog.rs`), and filterable offline changelog experience inside the About modal (#21)
+- **gui**: Configurable **KPI Refresh** cadence (`Live` / `5s` / `10s`, persisted in `localStorage`) for Live Throughput and Window Latency without reducing `250ms` chart or export fidelity (#18)
+- **scenario**: Ordered multi-step API sequences (`--scenario`, `--review`, `--dry-run`) with JSONPath/header/cookie variable extraction, `{{var}}` templating, **Sequence Studio** UI, per-step/journey telemetry, and a 50-VU default (#15)
+- **macos**: Native `.icns` application icon, offline SVG brand mark, and repository README banner (#13)
+- **export**: Offline vector chart PDF reports and RFC 4180 CSV time-series exports across CLI (`--output-csv`, `--output-pdf`), web GUI, and native macOS Save dialogs (#10)
+- **desktop**: Interactive macOS desktop workbench (`--desktop` / `WKWebView`) and loopback browser workbench (`--ui-serve`) with session authentication, saved presets, recent run configs, and two-run delta comparisons (#9)
+- **macos**: `Makefile` bundling, ad-hoc/codesign packaging, installation, and atomic local update targets via `scripts/macos_bundle.sh` (#6)
+
+### Bug Fixes
+- **gui**: Fix About dialog release notes rendering (`entry.notes` string handling) and display structured category, scope, and issue badges directly inside `#about-dialog` (#21)
+- **ci**: Replace hardcoded release date assertion in `tests/changelog_test.rs` with ISO `YYYY-MM-DD` validation to unblock automated `Release & Versioning` runs on `main` (#21)
+
+## [0.2.0] - 2026-11-21
+
+Automated semantic release pipeline, compile-time embedded changelog, and real-time embedded web monitoring dashboard.
+
+### Features
+- **changelog**: Automate SemVer releases on `main` merges, embed `CHANGELOG.md` via `--changelog`, and add the in-app About modal + `/api/about` & `/api/changelog` endpoints (#5) (`ca320e0`)
+- **gui**: Implement real-time embedded web monitoring dashboard (`--gui`) with SSE telemetry streaming, Canvas 2D charts, adaptive light/dark theme, and graceful `/api/stop` (#3) (`61db939`)
+- **cli**: Implement `rusty-loader` high-performance async HTTP load testing CLI (`bf8bb07`)
 
 ### Maintenance
-- Initial commit (`8818c22`)
+- **repo**: Initial repository setup and project scaffolding (`8818c22`)
 
 ## [0.1.0] - 2026-11-21
 
+Foundational high-concurrency HTTP benchmarking engine, HDR latency histograms, and terminal summary reporting.
+
 ### Features
-- Automated Semantic Versioning and `CHANGELOG.md` updates on merge to `main`
-- Embedded `CHANGELOG.md` in binary (`rusty-loader --changelog`) for offline release notes inspection
-- Added in-app About modal dialog and `/api/about` + `/api/changelog` endpoints in the GUI dashboard
-- Real-time embedded web monitoring dashboard (`--gui`) with SSE telemetry streaming, adaptive light/dark theme, and live charts
-- High-performance concurrent HTTP load testing engine using Tokio and Reqwest (`rustls-tls`)
-- Per-worker HDR latency histograms (`p50`, `p90`, `p95`, `p99`, `p99.9`, `max`, `mean`, `std_dev`) and lock-free atomic live counters
-- Terminal progress telemetry and formatted summary tables with optional JSON report export (`--output-json`)
+- **engine**: High-performance concurrent HTTP load testing engine built on Tokio and Reqwest (`rustls-tls`) with staggered ramp-up and graceful `SIGINT` drain
+- **metrics**: Per-worker HDR latency histograms (`p50`, `p90`, `p95`, `p99`, `p99.9`, `max`, `mean`, `std_dev`) and lock-free atomic live counters
+- **reporter**: Live terminal progress telemetry and formatted summary tables with redacted JSON report export (`--output-json`)
+- **gui**: Embedded web monitoring endpoints (`/api/meta`, `/api/history`, `/api/stream`, `/api/export/json`) and offline SPA dashboard
