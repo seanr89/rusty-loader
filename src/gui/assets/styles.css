@@ -939,8 +939,8 @@ dialog::backdrop {
   border-radius: 14px;
   background: var(--surface-card);
   color: var(--text-primary);
-  inline-size: min(680px, calc(100vw - 2rem));
-  max-block-size: min(85vh, 760px);
+  inline-size: min(860px, calc(100vw - 2rem));
+  max-block-size: min(88vh, 840px);
   box-shadow: 0 20px 45px rgba(0, 0, 0, 0.32);
 }
 
@@ -952,7 +952,7 @@ dialog::backdrop {
 .about-dialog-inner {
   display: flex;
   flex-direction: column;
-  max-block-size: min(85vh, 760px);
+  max-block-size: min(88vh, 840px);
   overflow: hidden;
 }
 
@@ -986,6 +986,13 @@ dialog::backdrop {
   font-weight: 700;
 }
 
+.about-runtime-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-block-start: 0.45rem;
+}
+
 .about-dialog-body {
   padding: 1.15rem 1.25rem;
   overflow-y: auto;
@@ -997,26 +1004,50 @@ dialog::backdrop {
 .about-section {
   display: flex;
   flex-direction: column;
-  gap: 0.65rem;
+  gap: 0.7rem;
 }
 
 .about-section h3 {
   margin: 0;
-  font-size: 0.92rem;
+  font-size: 0.94rem;
   font-weight: 700;
+}
+
+.about-changelog-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.6rem;
+  padding: 0.7rem 0.8rem;
+  border-radius: 10px;
+  background: var(--surface-muted);
+  border: 1px solid var(--border-subtle);
+}
+
+.about-changelog-toolbar .field {
+  min-inline-size: 145px;
+}
+
+.about-changelog-search-field {
+  flex: 1 1 230px;
 }
 
 .release-card {
   background: var(--surface-muted);
   border: 1px solid var(--border-subtle);
   border-radius: 10px;
-  padding: 0.85rem 1rem;
+  padding: 0.9rem 1.05rem;
   display: flex;
   flex-direction: column;
-  gap: 0.55rem;
+  gap: 0.6rem;
 }
 
 .release-card-highlight {
+  border-color: var(--brand-accent);
+}
+
+.release-card-unreleased {
+  border-style: dashed;
   border-color: var(--brand-accent);
 }
 
@@ -1028,8 +1059,15 @@ dialog::backdrop {
   flex-wrap: wrap;
 }
 
+.release-card-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
 .release-version-tag {
-  font-size: 0.86rem;
+  font-size: 0.9rem;
   font-weight: 700;
   color: var(--brand-accent);
   font-variant-numeric: tabular-nums;
@@ -1039,6 +1077,60 @@ dialog::backdrop {
   font-size: 0.78rem;
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
+}
+
+.release-summary {
+  margin: 0;
+  font-size: 0.86rem;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.release-section-block {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin-block-start: 0.15rem;
+}
+
+.release-category-header {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.release-category-pill {
+  font-size: 0.68rem;
+  letter-spacing: 0.04em;
+}
+
+.release-category-pill.cat-breaking {
+  background: var(--badge-err-bg);
+  color: var(--badge-err-fg);
+}
+
+.release-category-pill.cat-features,
+.release-category-pill.cat-highlights {
+  background: var(--badge-ok-bg);
+  color: var(--badge-ok-fg);
+}
+
+.release-category-pill.cat-fixes {
+  background: var(--badge-warn-bg);
+  color: var(--badge-warn-fg);
+}
+
+.release-category-pill.cat-perf {
+  background: var(--surface-elevated);
+  color: var(--brand-accent);
+  border: 1px solid var(--brand-accent);
+}
+
+.release-category-pill.cat-docs,
+.release-category-pill.cat-maintenance {
+  background: var(--surface-elevated);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-subtle);
 }
 
 .release-category-title {
@@ -1055,15 +1147,62 @@ dialog::backdrop {
   padding-inline-start: 1.2rem;
   display: flex;
   flex-direction: column;
-  gap: 0.3rem;
-  font-size: 0.86rem;
+  gap: 0.38rem;
+  font-size: 0.85rem;
+  line-height: 1.45;
   color: var(--text-primary);
+}
+
+.release-note-item {
+  word-break: break-word;
+}
+
+.changelog-scope-pill,
+.changelog-ref-pill,
+.changelog-sha-pill,
+.changelog-inline-code {
+  display: inline-block;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.74rem;
+  line-height: 1.25;
+  padding: 0.08rem 0.38rem;
+  border-radius: 5px;
+  vertical-align: baseline;
+}
+
+.changelog-scope-pill {
+  background: var(--surface-elevated);
+  color: var(--brand-accent);
+  border: 1px solid var(--border-strong);
+  font-weight: 700;
+  margin-inline-end: 0.35rem;
+}
+
+.changelog-ref-pill {
+  background: var(--surface-elevated);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-subtle);
+  font-weight: 600;
+  margin-inline: 0.15rem;
+}
+
+.changelog-sha-pill {
+  background: var(--surface-card);
+  color: var(--text-muted);
+  border: 1px solid var(--border-subtle);
+  margin-inline-start: 0.25rem;
+}
+
+.changelog-inline-code {
+  background: var(--surface-elevated);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
 }
 
 .changelog-list {
   display: flex;
   flex-direction: column;
-  gap: 0.75rem;
+  gap: 0.8rem;
 }
 
 /* Interactive Desktop Workbench Layout & Form Controls */

@@ -12,17 +12,20 @@ BUNDLE_ENV := \
 	CODESIGN_IDENTITY="$(CODESIGN_IDENTITY)" \
 	VERSION="$(VERSION)"
 
-.PHONY: help build macos-icon macos-bundle macos-install macos-update macos-uninstall
+.PHONY: help build macos-icon macos-bundle macos-install macos-update macos-uninstall changelog-preview changelog-update changelog-test
 
 help:
 	@echo "rusty-loader (v$(VERSION)) Makefile targets:"
 	@echo ""
-	@echo "  make build            Build the release binary (cargo build --release)"
-	@echo "  make macos-icon       Generate packaging/macos/rusty-loader.icns from master icon"
-	@echo "  make macos-bundle     Build and package target/release/bundle/$(APP_NAME).app"
-	@echo "  make macos-install    Install signed $(APP_NAME).app into $(APP_DIR)"
-	@echo "  make macos-update     Rebuild and atomically update an existing $(APP_NAME).app in $(APP_DIR)"
-	@echo "  make macos-uninstall  Remove $(APP_NAME).app from $(APP_DIR)"
+	@echo "  make build              Build the release binary (cargo build --release)"
+	@echo "  make macos-icon         Generate packaging/macos/rusty-loader.icns from master icon"
+	@echo "  make macos-bundle       Build and package target/release/bundle/$(APP_NAME).app"
+	@echo "  make macos-install      Install signed $(APP_NAME).app into $(APP_DIR)"
+	@echo "  make macos-update       Rebuild and atomically update an existing $(APP_NAME).app in $(APP_DIR)"
+	@echo "  make macos-uninstall    Remove $(APP_NAME).app from $(APP_DIR)"
+	@echo "  make changelog-preview  Preview next semantic version and enriched release notes"
+	@echo "  make changelog-update   Promote ## [Unreleased] and commits into CHANGELOG.md"
+	@echo "  make changelog-test     Run unit tests for scripts/generate_changelog.py"
 	@echo ""
 	@echo "Configurable variables:"
 	@echo "  APP_NAME=$(APP_NAME)"
@@ -49,3 +52,12 @@ macos-update:
 
 macos-uninstall:
 	$(BUNDLE_ENV) $(BUNDLE_SCRIPT) uninstall
+
+changelog-preview:
+	python3 ./scripts/generate_changelog.py --preview
+
+changelog-update:
+	python3 ./scripts/generate_changelog.py --apply --no-bump-cargo
+
+changelog-test:
+	python3 -m unittest discover -s scripts -p "test_*.py" -v

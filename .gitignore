@@ -23,3 +23,7 @@ rustc-ice-*.txt
 #  option (not recommended) you can uncomment the following to ignore the entire idea folder.
 #.idea/
 .DS_Store
+
+# Python bytecode caches (scripts/generate_changelog.py & tests)
+__pycache__/
+*.py[cod]

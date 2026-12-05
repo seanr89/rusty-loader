@@ -51,7 +51,9 @@
     meta: null,
     about: null,
     changelog: null,
-    changelogExpanded: false,
+    aboutChangelogSearch: "",
+    aboutChangelogCategory: "all",
+    aboutChangelogVersion: "all",
     snapshots: [],
     liveSnapshots: [],
     renderedSnapshots: [],
@@ -132,9 +134,14 @@
     aboutDialog: document.getElementById("about-dialog"),
     aboutVersionBadge: document.getElementById("about-version-badge"),
     aboutDescription: document.getElementById("about-description"),
+    aboutRuntimeMeta: document.getElementById("about-runtime-meta"),
     aboutLatestMeta: document.getElementById("about-latest-meta"),
     aboutLatestCard: document.getElementById("about-latest-card"),
-    toggleChangelogBtn: document.getElementById("toggle-changelog-btn"),
+    aboutChangelogSearch: document.getElementById("about-changelog-search"),
+    aboutChangelogCategory: document.getElementById("about-changelog-category"),
+    aboutChangelogVersion: document.getElementById("about-changelog-version"),
+    aboutChangelogCount: document.getElementById("about-changelog-count"),
+    aboutChangelogResetBtn: document.getElementById("about-changelog-reset-btn"),
     aboutChangelogContainer: document.getElementById("about-changelog-container"),
     themeToggleBtn: document.getElementById("theme-toggle"),
     stopRunBtn: document.getElementById("stop-run-btn"),
@@ -3665,10 +3672,85 @@
     }
     const changelog = await resp.json();
     state.changelog = changelog;
+    syncAboutFilterOptions(changelog);
     renderFullChangelog(changelog);
   }
 
-  function renderReleaseNotesInto(container, entry, includeHeader) {
+  function categoryPillClass(category) {
+    const key = String(category || "").toLowerCase();
+    if (key.includes("breaking")) return "cat-breaking";
+    if (key.includes("feature")) return "cat-features";
+    if (key.includes("highlight")) return "cat-highlights";
+    if (key.includes("fix")) return "cat-fixes";
+    if (key.includes("perf")) return "cat-perf";
+    if (key.includes("doc")) return "cat-docs";
+    return "cat-maintenance";
+  }
+
+  function appendPlainWithIssueRefs(parent, text) {
+    const str = String(text || "");
+    const refRegex = /#\d+\b/g;
+    let lastIndex = 0;
+    let match;
+    while ((match = refRegex.exec(str)) !== null) {
+      const idx = match.index;
+      if (idx > 0 && /[A-Za-z0-9_]/.test(str[idx - 1])) {
+        continue;
+      }
+      if (idx > lastIndex) {
+        parent.appendChild(document.createTextNode(str.slice(lastIndex, idx)));
+      }
+      const refPill = document.createElement("span");
+      refPill.className = "changelog-ref-pill";
+      refPill.textContent = match[0];
+      parent.appendChild(refPill);
+      lastIndex = idx + match[0].length;
+    }
+    if (lastIndex < str.length) {
+      parent.appendChild(document.createTextNode(str.slice(lastIndex)));
+    }
+  }
+
+  function appendBoldAndRefs(parent, text) {
+    const str = String(text || "");
+    const boldRegex = /\*\*([^*]+)\*\*/g;
+    let lastIndex = 0;
+    let match;
+    while ((match = boldRegex.exec(str)) !== null) {
+      if (match.index > lastIndex) {
+        appendPlainWithIssueRefs(parent, str.slice(lastIndex, match.index));
+      }
+      const strong = document.createElement("strong");
+      appendPlainWithIssueRefs(strong, match[1]);
+      parent.appendChild(strong);
+      lastIndex = match.index + match[0].length;
+    }
+    if (lastIndex < str.length) {
+      appendPlainWithIssueRefs(parent, str.slice(lastIndex));
+    }
+  }
+
+  function appendFormattedInlineText(parent, text) {
+    const str = String(text || "");
+    const codeRegex = /`([^`]+)`/g;
+    let lastIndex = 0;
+    let match;
+    while ((match = codeRegex.exec(str)) !== null) {
+      if (match.index > lastIndex) {
+        appendBoldAndRefs(parent, str.slice(lastIndex, match.index));
+      }
+      const codeEl = document.createElement("code");
+      codeEl.className = "changelog-inline-code";
+      codeEl.textContent = match[1];
+      parent.appendChild(codeEl);
+      lastIndex = match.index + match[0].length;
+    }
+    if (lastIndex < str.length) {
+      appendBoldAndRefs(parent, str.slice(lastIndex));
+    }
+  }
+
+  function renderReleaseNotesInto(container, entry, includeHeader, options = {}) {
     container.replaceChildren();
     if (!entry) {
       const empty = document.createElement("p");
@@ -3681,10 +3763,23 @@
     if (includeHeader) {
       const headerRow = document.createElement("div");
       headerRow.className = "release-card-header";
+      const titleGroup = document.createElement("div");
+      titleGroup.className = "release-card-title-group";
+
       const verTag = document.createElement("span");
       verTag.className = "release-version-tag";
-      verTag.textContent = `v${entry.version}`;
-      headerRow.appendChild(verTag);
+      const isUnreleased = String(entry.version || "").toLowerCase() === "unreleased";
+      verTag.textContent = isUnreleased ? "Unreleased" : `v${entry.version}`;
+      titleGroup.appendChild(verTag);
+
+      if (options.badgeText) {
+        const badge = document.createElement("span");
+        badge.className = `badge ${options.badgeClass || "badge-idle"}`;
+        badge.textContent = options.badgeText;
+        titleGroup.appendChild(badge);
+      }
+
+      headerRow.appendChild(titleGroup);
       if (entry.date) {
         const dateTag = document.createElement("span");
         dateTag.className = "release-date-tag";
@@ -3694,29 +3789,108 @@
       container.appendChild(headerRow);
     }
 
-    const notes = Array.isArray(entry.notes) ? entry.notes : [];
+    if (entry.summary) {
+      const summaryP = document.createElement("p");
+      summaryP.className = "release-summary";
+      appendFormattedInlineText(summaryP, entry.summary);
+      container.appendChild(summaryP);
+    }
+
+    const sections = Array.isArray(entry.sections) ? entry.sections : [];
+    if (sections.length > 0) {
+      for (const section of sections) {
+        const items = Array.isArray(section.items) ? section.items : [];
+        if (items.length === 0) continue;
+
+        const block = document.createElement("div");
+        block.className = "release-section-block";
+
+        const catHeader = document.createElement("div");
+        catHeader.className = "release-category-header";
+        const catPill = document.createElement("span");
+        catPill.className = `badge release-category-pill ${categoryPillClass(section.category)}`;
+        catPill.textContent = section.category || "Changes";
+        const catCount = document.createElement("span");
+        catCount.className = "panel-meta";
+        catCount.textContent = `${items.length}`;
+        catHeader.append(catPill, catCount);
+        block.appendChild(catHeader);
+
+        const ul = document.createElement("ul");
+        ul.className = "release-notes-list";
+        for (const item of items) {
+          const li = document.createElement("li");
+          li.className = "release-note-item";
+          if (item.scope) {
+            const scopePill = document.createElement("span");
+            scopePill.className = "changelog-scope-pill";
+            scopePill.textContent = item.scope;
+            li.appendChild(scopePill);
+          }
+
+          const descSpan = document.createElement("span");
+          appendFormattedInlineText(descSpan, item.description || item.raw || "");
+          li.appendChild(descSpan);
+
+          const refs = Array.isArray(item.refs) ? item.refs : [];
+          for (const ref of refs) {
+            if (!(item.description || "").includes(ref)) {
+              const refPill = document.createElement("span");
+              refPill.className = "changelog-ref-pill";
+              refPill.textContent = ref;
+              li.appendChild(refPill);
+            }
+          }
+
+          if (item.commit) {
+            const shaEl = document.createElement("code");
+            shaEl.className = "changelog-sha-pill";
+            shaEl.textContent = item.commit;
+            li.appendChild(shaEl);
+          }
+
+          ul.appendChild(li);
+        }
+        block.appendChild(ul);
+        container.appendChild(block);
+      }
+      return;
+    }
+
+    const rawLines = Array.isArray(entry.notes)
+      ? entry.notes
+      : typeof entry.notes === "string"
+        ? entry.notes.split(/\r?\n/)
+        : [];
     let currentList = null;
 
-    for (const line of notes) {
+    for (const rawLine of rawLines) {
+      const line = String(rawLine || "").trim();
+      if (!line) continue;
       if (line.startsWith("### ")) {
-        const cat = document.createElement("h4");
-        cat.className = "release-category-title";
-        cat.textContent = line.slice(4).trim();
-        container.appendChild(cat);
+        const catHeader = document.createElement("div");
+        catHeader.className = "release-category-header";
+        const catPill = document.createElement("span");
+        const catLabel = line.slice(4).trim();
+        catPill.className = `badge release-category-pill ${categoryPillClass(catLabel)}`;
+        catPill.textContent = catLabel;
+        catHeader.appendChild(catPill);
+        container.appendChild(catHeader);
         currentList = null;
-      } else if (line.startsWith("- ")) {
+      } else if (line.startsWith("- ") || line.startsWith("* ")) {
         if (!currentList) {
           currentList = document.createElement("ul");
           currentList.className = "release-notes-list";
           container.appendChild(currentList);
         }
         const li = document.createElement("li");
-        li.textContent = line.slice(2).trim();
+        li.className = "release-note-item";
+        appendFormattedInlineText(li, line.slice(2).trim());
         currentList.appendChild(li);
       } else {
         const p = document.createElement("p");
-        p.className = "panel-subtitle";
-        p.textContent = line;
+        p.className = "release-summary";
+        appendFormattedInlineText(p, line);
         container.appendChild(p);
         currentList = null;
       }
@@ -3735,6 +3909,26 @@
     if (els.aboutDescription && about.description) {
       els.aboutDescription.textContent = about.description;
     }
+    if (els.aboutRuntimeMeta) {
+      els.aboutRuntimeMeta.replaceChildren();
+      const pills = [];
+      if (about.os && about.arch) {
+        pills.push(`${about.os} · ${about.arch}`);
+      }
+      if (Number.isFinite(about.release_count) && about.release_count > 0) {
+        pills.push(`${about.release_count} Versioned Release${about.release_count === 1 ? "" : "s"}`);
+      }
+      if (about.has_unreleased) {
+        pills.push("Includes Unreleased Notes");
+      }
+      pills.push("Offline Embedded");
+      for (const text of pills) {
+        const badge = document.createElement("span");
+        badge.className = "badge badge-idle";
+        badge.textContent = text;
+        els.aboutRuntimeMeta.appendChild(badge);
+      }
+    }
     if (els.aboutLatestMeta) {
       if (about.latest_change) {
         const datePart = about.latest_change.date ? ` (${about.latest_change.date})` : "";
@@ -3748,26 +3942,186 @@
     }
   }
 
+  function syncAboutFilterOptions(changelog) {
+    if (!els.aboutChangelogVersion || !changelog) return;
+    const prev = state.aboutChangelogVersion || "all";
+    els.aboutChangelogVersion.replaceChildren();
+
+    const allOpt = document.createElement("option");
+    allOpt.value = "all";
+    allOpt.textContent = "All Releases";
+    els.aboutChangelogVersion.appendChild(allOpt);
+
+    if (changelog.unreleased) {
+      const unOpt = document.createElement("option");
+      unOpt.value = "unreleased";
+      unOpt.textContent = changelog.unreleased.date
+        ? `Unreleased (${changelog.unreleased.date})`
+        : "Unreleased";
+      els.aboutChangelogVersion.appendChild(unOpt);
+    }
+
+    for (const rel of changelog.releases || []) {
+      const opt = document.createElement("option");
+      opt.value = rel.version;
+      opt.textContent = rel.date ? `v${rel.version} (${rel.date})` : `v${rel.version}`;
+      els.aboutChangelogVersion.appendChild(opt);
+    }
+
+    const exists = Array.from(els.aboutChangelogVersion.options).some((o) => o.value === prev);
+    state.aboutChangelogVersion = exists ? prev : "all";
+    els.aboutChangelogVersion.value = state.aboutChangelogVersion;
+  }
+
+  function filterReleaseEntry(entry, isUnreleased) {
+    const versionFilter = state.aboutChangelogVersion || "all";
+    if (versionFilter !== "all") {
+      if (versionFilter === "unreleased") {
+        if (!isUnreleased) return null;
+      } else if (isUnreleased || entry.version !== versionFilter) {
+        return null;
+      }
+    }
+
+    const catFilter = state.aboutChangelogCategory || "all";
+    const query = (state.aboutChangelogSearch || "").trim().toLowerCase();
+    const releaseHeaderMatches =
+      !query ||
+      `${entry.version} ${entry.date || ""} ${entry.summary || ""}`.toLowerCase().includes(query);
+
+    const sections = Array.isArray(entry.sections) ? entry.sections : [];
+    if (sections.length === 0) {
+      if (catFilter !== "all") return null;
+      const hay = `${entry.version} ${entry.date || ""} ${entry.summary || ""} ${entry.notes || ""}`.toLowerCase();
+      return !query || hay.includes(query) ? entry : null;
+    }
+
+    const filteredSections = [];
+    for (const sec of sections) {
+      if (catFilter !== "all" && String(sec.category || "").toLowerCase() !== catFilter.toLowerCase()) {
+        continue;
+      }
+      const items = Array.isArray(sec.items) ? sec.items : [];
+      if (!query) {
+        filteredSections.push(sec);
+        continue;
+      }
+      const matchingItems = items.filter((item) => {
+        const hay = [
+          entry.version,
+          sec.category,
+          item.scope,
+          item.description,
+          item.commit,
+          ...(Array.isArray(item.refs) ? item.refs : []),
+          item.raw,
+        ]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase();
+        return hay.includes(query);
+      });
+      if (matchingItems.length > 0) {
+        filteredSections.push({ category: sec.category, items: matchingItems });
+      }
+    }
+
+    if (filteredSections.length > 0) {
+      return {
+        ...entry,
+        sections: filteredSections,
+      };
+    }
+
+    if (catFilter === "all" && query && releaseHeaderMatches) {
+      return entry;
+    }
+
+    return null;
+  }
+
   function renderFullChangelog(changelog) {
     if (!els.aboutChangelogContainer) return;
     els.aboutChangelogContainer.replaceChildren();
 
-    const releases = (changelog && Array.isArray(changelog.releases)) ? changelog.releases : [];
-    if (releases.length === 0) {
+    const allEntries = [];
+    if (changelog?.unreleased) {
+      allEntries.push({ entry: changelog.unreleased, isUnreleased: true });
+    }
+    for (const rel of changelog?.releases || []) {
+      allEntries.push({ entry: rel, isUnreleased: false });
+    }
+
+    const hasFilters =
+      Boolean((state.aboutChangelogSearch || "").trim()) ||
+      state.aboutChangelogCategory !== "all" ||
+      state.aboutChangelogVersion !== "all";
+    if (els.aboutChangelogResetBtn) {
+      els.aboutChangelogResetBtn.hidden = !hasFilters;
+    }
+
+    if (allEntries.length === 0) {
+      if (els.aboutChangelogCount) els.aboutChangelogCount.textContent = "0 releases";
       const card = document.createElement("div");
       card.className = "release-card";
       const pre = document.createElement("pre");
       pre.className = "mono";
-      pre.textContent = (changelog && changelog.raw_markdown) ? changelog.raw_markdown : "No changelog entries found.";
+      pre.textContent =
+        changelog && changelog.raw_markdown ? changelog.raw_markdown : "No changelog entries found.";
       card.appendChild(pre);
       els.aboutChangelogContainer.appendChild(card);
       return;
     }
 
-    for (const entry of releases) {
+    const matched = [];
+    for (const item of allEntries) {
+      const filtered = filterReleaseEntry(item.entry, item.isUnreleased);
+      if (filtered) {
+        matched.push({ entry: filtered, isUnreleased: item.isUnreleased });
+      }
+    }
+
+    if (els.aboutChangelogCount) {
+      els.aboutChangelogCount.textContent =
+        matched.length === allEntries.length
+          ? `${allEntries.length} section${allEntries.length === 1 ? "" : "s"}`
+          : `${matched.length} of ${allEntries.length} sections`;
+    }
+
+    if (matched.length === 0) {
+      const emptyCard = document.createElement("div");
+      emptyCard.className = "release-card";
+      const msg = document.createElement("p");
+      msg.className = "panel-subtitle";
+      msg.textContent = "No changelog entries match the active search or filter criteria.";
+      emptyCard.appendChild(msg);
+      els.aboutChangelogContainer.appendChild(emptyCard);
+      return;
+    }
+
+    const currentVer = changelog?.current_version || state.about?.version;
+    for (const item of matched) {
       const card = document.createElement("article");
       card.className = "release-card";
-      renderReleaseNotesInto(card, entry, true);
+      if (item.isUnreleased) {
+        card.id = "about-unreleased-card";
+        card.classList.add("release-card-unreleased");
+      } else if (item.entry.version === currentVer) {
+        card.classList.add("release-card-highlight");
+      }
+
+      const badgeText = item.isUnreleased
+        ? "Pending Next Release"
+        : item.entry.version === currentVer
+          ? "Installed"
+          : "";
+      const badgeClass = item.isUnreleased
+        ? "badge-ramping"
+        : item.entry.version === currentVer
+          ? "badge-running"
+          : "badge-idle";
+
+      renderReleaseNotesInto(card, item.entry, true, { badgeText, badgeClass });
       els.aboutChangelogContainer.appendChild(card);
     }
   }
@@ -3776,12 +4130,31 @@
     const dialog = els.aboutDialog;
     if (!dialog) return;
 
+    const loadAboutAndChangelog = async () => {
+      if (!state.about) {
+        fetchAbout().catch(() => {});
+      }
+      if (!state.changelog) {
+        try {
+          await fetchChangelog();
+        } catch (err) {
+          if (els.aboutChangelogContainer) {
+            els.aboutChangelogContainer.replaceChildren();
+            const errMsg = document.createElement("p");
+            errMsg.className = "panel-subtitle";
+            errMsg.textContent = `Unable to load changelog: ${err.message}`;
+            els.aboutChangelogContainer.appendChild(errMsg);
+          }
+        }
+      } else {
+        renderFullChangelog(state.changelog);
+      }
+    };
+
     if (els.aboutBtn) {
       els.aboutBtn.addEventListener("click", () => {
-        if (!state.about) {
-          fetchAbout().catch(() => {});
-        }
         dialog.showModal();
+        loadAboutAndChangelog();
       });
     }
 
@@ -3803,29 +4176,36 @@
       });
     }
 
-    if (els.toggleChangelogBtn && els.aboutChangelogContainer) {
-      els.toggleChangelogBtn.addEventListener("click", async () => {
-        state.changelogExpanded = !state.changelogExpanded;
-        els.toggleChangelogBtn.setAttribute(
-          "aria-expanded",
-          state.changelogExpanded ? "true" : "false"
-        );
-        els.toggleChangelogBtn.textContent = state.changelogExpanded
-          ? "Hide Full Changelog"
-          : "View Full Changelog";
-        els.aboutChangelogContainer.hidden = !state.changelogExpanded;
-
-        if (state.changelogExpanded && !state.changelog) {
-          try {
-            await fetchChangelog();
-          } catch (err) {
-            els.aboutChangelogContainer.replaceChildren();
-            const errMsg = document.createElement("p");
-            errMsg.className = "panel-subtitle";
-            errMsg.textContent = `Unable to load changelog: ${err.message}`;
-            els.aboutChangelogContainer.appendChild(errMsg);
-          }
-        }
+    if (els.aboutChangelogSearch) {
+      els.aboutChangelogSearch.addEventListener("input", () => {
+        state.aboutChangelogSearch = els.aboutChangelogSearch.value;
+        if (state.changelog) renderFullChangelog(state.changelog);
+      });
+    }
+    if (els.aboutChangelogCategory) {
+      els.aboutChangelogCategory.addEventListener("change", () => {
+        state.aboutChangelogCategory = els.aboutChangelogCategory.value;
+        if (state.changelog) renderFullChangelog(state.changelog);
+        announceStatus(`Filtered changelog by category ${state.aboutChangelogCategory}.`);
+      });
+    }
+    if (els.aboutChangelogVersion) {
+      els.aboutChangelogVersion.addEventListener("change", () => {
+        state.aboutChangelogVersion = els.aboutChangelogVersion.value;
+        if (state.changelog) renderFullChangelog(state.changelog);
+        announceStatus(`Filtered changelog by release ${state.aboutChangelogVersion}.`);
+      });
+    }
+    if (els.aboutChangelogResetBtn) {
+      els.aboutChangelogResetBtn.addEventListener("click", () => {
+        state.aboutChangelogSearch = "";
+        state.aboutChangelogCategory = "all";
+        state.aboutChangelogVersion = "all";
+        if (els.aboutChangelogSearch) els.aboutChangelogSearch.value = "";
+        if (els.aboutChangelogCategory) els.aboutChangelogCategory.value = "all";
+        if (els.aboutChangelogVersion) els.aboutChangelogVersion.value = "all";
+        if (state.changelog) renderFullChangelog(state.changelog);
+        announceStatus("Cleared changelog filters.");
       });
     }
   }
