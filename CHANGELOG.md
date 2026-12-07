@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 <!-- Add user-facing release notes for upcoming changes here (optional `<!-- next-version: X.Y.Z -->`). -->
 
+## [1.1.0] - 2026-12-07
+
+`). -->
+
+### Features
+- **auth**: Support dynamic access token acquisition/refresh and cross-request ID propagation (#25) (`02bbe3e`)
+
 ## [1.0.0] - 2026-12-05
 
 Major `v1.0.0` milestone bringing the native macOS desktop workbench, ordered multi-step API sequences, persistent run history & configurations, offline PDF/CSV exports, and an upgraded structured About & Changelog experience.
