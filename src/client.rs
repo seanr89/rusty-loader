@@ -144,7 +144,7 @@ pub fn build_client(config: &BenchmarkConfig) -> Result<Client> {
             config.concurrency.saturating_mul(unique_hosts),
         ));
 
-    if config.scenario.is_none() {
+    if config.scenario.is_none() && !config.uses_dynamic_single_target() {
         builder = builder.default_headers(config.headers.clone());
     }
 
@@ -174,6 +174,9 @@ mod tests {
             output_csv: None,
             output_pdf: None,
             scenario: None,
+            auth: None,
+            single_target: None,
+            setup: None,
         }
     }
 

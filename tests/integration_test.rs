@@ -58,6 +58,9 @@ fn build_config(
         output_csv: None,
         output_pdf: None,
         scenario: None,
+        auth: None,
+        single_target: None,
+        setup: None,
     }
 }
 

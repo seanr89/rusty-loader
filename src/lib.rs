@@ -1,3 +1,4 @@
+pub mod auth;
 pub mod changelog;
 pub mod cli;
 pub mod client;

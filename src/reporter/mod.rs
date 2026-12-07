@@ -80,6 +80,9 @@ mod tests {
             output_csv: None,
             output_pdf: None,
             scenario: None,
+            auth: None,
+            single_target: None,
+            setup: None,
         }
     }
 
@@ -113,6 +116,10 @@ mod tests {
             status_distribution,
             error_breakdown: HashMap::new(),
             scenario_stats: None,
+            auth_acquisitions: 0,
+            auth_refreshes: 0,
+            auth_failures: 0,
+            setup_steps_executed: 0,
         }
     }
 

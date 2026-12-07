@@ -8,8 +8,9 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+use crate::auth::{AuthRuntimeCounters, TokenManager};
 use crate::config::BenchmarkConfig;
-use crate::engine::worker::Worker;
+use crate::engine::worker::{RunSetupContext, Worker};
 use crate::metrics::event::MetricEvent;
 use crate::metrics::stats::LiveCounters;
 
@@ -60,6 +61,32 @@ pub async fn spawn_workers_with_counters(
     cancel_token: CancellationToken,
     counters: Option<Arc<LiveCounters>>,
 ) -> (Vec<JoinHandle<()>>, Vec<Instant>) {
+    spawn_workers_with_context(
+        config,
+        client,
+        sender,
+        cancel_token,
+        counters,
+        None,
+        None,
+        None,
+    )
+    .await
+}
+
+/// Spawns `config.concurrency` worker tasks with shared auth [`TokenManager`], [`RunSetupContext`],
+/// and [`AuthRuntimeCounters`].
+#[allow(clippy::too_many_arguments)]
+pub async fn spawn_workers_with_context(
+    config: Arc<BenchmarkConfig>,
+    client: Client,
+    sender: UnboundedSender<MetricEvent>,
+    cancel_token: CancellationToken,
+    counters: Option<Arc<LiveCounters>>,
+    token_manager: Option<Arc<TokenManager>>,
+    run_setup: Option<Arc<RunSetupContext>>,
+    auth_counters: Option<Arc<AuthRuntimeCounters>>,
+) -> (Vec<JoinHandle<()>>, Vec<Instant>) {
     let concurrency = config.concurrency;
     let stagger_interval = compute_stagger_interval(config.ramp_up, concurrency);
 
@@ -95,6 +122,15 @@ pub async fn spawn_workers_with_counters(
         );
         if let Some(ref shared_counters) = counters {
             worker = worker.with_counters(Arc::clone(shared_counters));
+        }
+        if let Some(ref mgr) = token_manager {
+            worker = worker.with_token_manager(Arc::clone(mgr));
+        }
+        if let Some(ref ctx) = run_setup {
+            worker = worker.with_run_setup(Arc::clone(ctx));
+        }
+        if let Some(ref ac) = auth_counters {
+            worker = worker.with_auth_counters(Arc::clone(ac));
         }
         let handle = tokio::spawn(worker.run());
 

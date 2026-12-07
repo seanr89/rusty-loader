@@ -758,6 +758,8 @@ fn idle_meta() -> MetaResponse {
         mode: GuiMode::Interactive,
         request_mode: RequestMode::Single,
         scenario: None,
+        auth: None,
+        setup_step_count: 0,
         run_id: None,
         preset_name: None,
         error_message: None,

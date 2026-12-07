@@ -2,16 +2,23 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::AtomicUsize;
+use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Body, Method, Request, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 
+use crate::auth::{redact_auth_config, AcquiredToken, AuthConfigInput, CompiledAuthConfig};
 use crate::cli::HttpMethod;
 use crate::config::{is_sensitive_header, sanitize_url, BodyMode, HeaderEntry};
 use crate::metrics::event::StepFailureKind;
-use crate::scenario::extract::{extract_cookie_from_headers, json_value_to_string, JsonPathExpr};
+use crate::scenario::extract::{
+    extract_cookie_from_headers, json_value_to_string, parse_json_list_path, parse_json_path,
+    CompiledRegexExtractor, JsonListPathExpr, JsonPathExpr, ListSelectionMode, RegexExtractTarget,
+    SharedListPool,
+};
 use crate::scenario::template::{BuiltInVars, TemplateString};
 
 const REDACTED_VALUE: &str = "[REDACTED]";
@@ -26,6 +33,31 @@ fn default_true() -> bool {
 
 fn default_method() -> HttpMethod {
     HttpMethod::Get
+}
+
+fn default_capture_group() -> usize {
+    1
+}
+
+/// Execution lifecycle phase controlling when a step executes and how its extracted variables are scoped.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepLifecyclePhase {
+    #[default]
+    Iteration,
+    RunSetup,
+    VuSetup,
+}
+
+impl StepLifecyclePhase {
+    /// Returns a compact human-readable label for tables and logs.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Iteration => "iteration",
+            Self::RunSetup => "run_setup",
+            Self::VuSetup => "vu_setup",
+        }
+    }
 }
 
 /// Execution mode for a benchmark configuration.
@@ -50,6 +82,10 @@ pub struct ScenarioConfigInput {
     pub default_headers: Vec<HeaderEntry>,
     #[serde(default)]
     pub initial_variables: Vec<ScenarioVariableInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<AuthConfigInput>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub setup_steps: Vec<ApiStepInput>,
     #[serde(default)]
     pub steps: Vec<ApiStepInput>,
 }
@@ -62,6 +98,8 @@ impl Default for ScenarioConfigInput {
             base_url: None,
             default_headers: Vec::new(),
             initial_variables: Vec::new(),
+            auth: None,
+            setup_steps: Vec::new(),
             steps: Vec::new(),
         }
     }
@@ -92,6 +130,10 @@ pub struct ApiStepInput {
     pub name: String,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    #[serde(default)]
+    pub phase: StepLifecyclePhase,
+    #[serde(default = "default_true")]
+    pub use_auth: bool,
     #[serde(default = "default_method")]
     pub method: HttpMethod,
     pub url: String,
@@ -124,16 +166,36 @@ pub struct StepExtractorInput {
     pub required: bool,
     #[serde(default)]
     pub sensitive: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback: Option<String>,
 }
 
 /// Source location within an HTTP response used to extract a variable.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ExtractorSource {
-    JsonPath { path: String },
-    Header { name: String },
-    Cookie { name: String },
+    JsonPath {
+        path: String,
+    },
+    Header {
+        name: String,
+    },
+    Cookie {
+        name: String,
+    },
     StatusCode,
+    Regex {
+        #[serde(default)]
+        target: RegexExtractTarget,
+        pattern: String,
+        #[serde(default = "default_capture_group")]
+        group: usize,
+    },
+    JsonList {
+        path: String,
+        #[serde(default)]
+        select: ListSelectionMode,
+    },
 }
 
 impl ExtractorSource {
@@ -144,6 +206,17 @@ impl ExtractorSource {
             Self::Header { name } => format!("header:{name}"),
             Self::Cookie { name } => format!("cookie:{name}"),
             Self::StatusCode => "status_code".to_string(),
+            Self::Regex { target, group, .. } => {
+                let target_desc = match target {
+                    RegexExtractTarget::Body => "body".to_string(),
+                    RegexExtractTarget::Header { name } => format!("header:{name}"),
+                    RegexExtractTarget::JsonPath { path } => format!("json:{path}"),
+                };
+                format!("regex:{target_desc}:g{group}")
+            }
+            Self::JsonList { path, select } => {
+                format!("json_list:{path}[{}]", select.label())
+            }
         }
     }
 }
@@ -225,6 +298,10 @@ pub struct ScenarioStepMeta {
     pub order_number: usize,
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub phase: StepLifecyclePhase,
+    #[serde(default = "default_true")]
+    pub use_auth: bool,
     pub method: String,
     pub target_preview: String,
     pub on_failure: StepFailurePolicy,
@@ -263,6 +340,155 @@ pub enum CompiledExtractorSource {
     Header(HeaderName),
     Cookie(String),
     StatusCode,
+    Regex(CompiledRegexExtractor),
+    JsonList {
+        expr: JsonListPathExpr,
+        select: ListSelectionMode,
+        cursor: Arc<AtomicUsize>,
+    },
+}
+
+/// Result produced by evaluating a [`CompiledExtractorSource`].
+#[derive(Debug, Clone)]
+pub enum ExtractedSelection {
+    Scalar(String),
+    List {
+        pool: SharedListPool,
+        selected: String,
+    },
+}
+
+/// Compiles an [`ExtractorSource`] into a [`CompiledExtractorSource`], validating syntax and bounds.
+pub fn compile_extractor_source(source: &ExtractorSource) -> Result<CompiledExtractorSource, String> {
+    match source {
+        ExtractorSource::JsonPath { path } => Ok(CompiledExtractorSource::JsonPath(parse_json_path(path)?)),
+        ExtractorSource::Header { name } => {
+            let h = name.trim();
+            if h.is_empty() {
+                return Err("response header name cannot be empty".to_string());
+            }
+            let header_name = HeaderName::from_bytes(h.as_bytes())
+                .map_err(|_| format!("invalid response header name '{name}'"))?;
+            Ok(CompiledExtractorSource::Header(header_name))
+        }
+        ExtractorSource::Cookie { name } => {
+            let c = name.trim();
+            if c.is_empty() {
+                return Err("cookie name cannot be empty".to_string());
+            }
+            Ok(CompiledExtractorSource::Cookie(c.to_string()))
+        }
+        ExtractorSource::StatusCode => Ok(CompiledExtractorSource::StatusCode),
+        ExtractorSource::Regex {
+            target,
+            pattern,
+            group,
+        } => Ok(CompiledExtractorSource::Regex(
+            CompiledRegexExtractor::compile(target, pattern, *group)?,
+        )),
+        ExtractorSource::JsonList { path, select } => Ok(CompiledExtractorSource::JsonList {
+            expr: parse_json_list_path(path)?,
+            select: *select,
+            cursor: Arc::new(AtomicUsize::new(0)),
+        }),
+    }
+}
+
+impl CompiledExtractorSource {
+    /// Returns `true` when this extractor reads the HTTP response body.
+    pub fn needs_body_buffer(&self) -> bool {
+        match self {
+            Self::JsonPath(_) | Self::JsonList { .. } => true,
+            Self::Regex(r) => r.needs_body_buffer(),
+            Self::Header(_) | Self::Cookie(_) | Self::StatusCode => false,
+        }
+    }
+
+    /// Returns `true` when this extractor parses the response body as JSON.
+    pub fn needs_json(&self) -> bool {
+        match self {
+            Self::JsonPath(_) | Self::JsonList { .. } => true,
+            Self::Regex(r) => r.needs_json(),
+            Self::Header(_) | Self::Cookie(_) | Self::StatusCode => false,
+        }
+    }
+
+    /// Extracts a single scalar value for `(vu_id = 0, iteration = 0)`.
+    pub fn extract_first(
+        &self,
+        status_code: u16,
+        resp_headers: &HeaderMap,
+        body_bytes: Option<&[u8]>,
+        parsed_json: Option<&Result<serde_json::Value, String>>,
+    ) -> Result<String, String> {
+        match self.extract_for_vu(status_code, resp_headers, body_bytes, parsed_json, 0, 0)? {
+            ExtractedSelection::Scalar(s) => Ok(s),
+            ExtractedSelection::List { selected, .. } => Ok(selected),
+        }
+    }
+
+    /// Extracts a scalar or list-pool selection for `(vu_id, iteration)`.
+    pub fn extract_for_vu(
+        &self,
+        status_code: u16,
+        resp_headers: &HeaderMap,
+        body_bytes: Option<&[u8]>,
+        parsed_json: Option<&Result<serde_json::Value, String>>,
+        vu_id: usize,
+        iteration: u64,
+    ) -> Result<ExtractedSelection, String> {
+        match self {
+            Self::StatusCode => Ok(ExtractedSelection::Scalar(status_code.to_string())),
+            Self::Header(header_name) => resp_headers
+                .get(header_name)
+                .ok_or_else(|| format!("response header '{}' missing", header_name.as_str()))
+                .and_then(|hv| {
+                    hv.to_str()
+                        .map(|s| ExtractedSelection::Scalar(s.to_string()))
+                        .map_err(|_| {
+                            format!("header '{}' is not valid UTF-8", header_name.as_str())
+                        })
+                }),
+            Self::Cookie(cookie_name) => extract_cookie_from_headers(resp_headers, cookie_name)
+                .map(ExtractedSelection::Scalar)
+                .ok_or_else(|| format!("Set-Cookie '{}' not found", cookie_name)),
+            Self::JsonPath(expr) => match parsed_json {
+                Some(Ok(doc)) => match expr.resolve(doc) {
+                    Some(val) => json_value_to_string(val).map(ExtractedSelection::Scalar),
+                    None => Err(format!("JSON path '{}' not found", expr.raw)),
+                },
+                Some(Err(err)) => Err(err.clone()),
+                None => Err("JSON response body unavailable".to_string()),
+            },
+            Self::Regex(compiled_rx) => compiled_rx
+                .extract(resp_headers, body_bytes, parsed_json)
+                .map(ExtractedSelection::Scalar),
+            Self::JsonList {
+                expr,
+                select,
+                cursor,
+            } => match parsed_json {
+                Some(Ok(doc)) => {
+                    let items = expr.extract_strings(doc)?;
+                    let pool = SharedListPool::with_shared_cursor(
+                        items,
+                        *select,
+                        Arc::clone(cursor),
+                    );
+                    let selected = pool.select(vu_id, iteration).ok_or_else(|| {
+                        format!(
+                            "JSON list '{}' selection '{}' returned no item",
+                            expr.raw,
+                            select.label()
+                        )
+                    })?;
+                    Ok(ExtractedSelection::List { pool, selected })
+                }
+                Some(Err(err)) => Err(err.clone()),
+                None => Err("JSON response body unavailable".to_string()),
+            },
+        }
+    }
 }
 
 /// Pre-compiled extractor entry attached to a [`CompiledStep`].
@@ -273,6 +499,7 @@ pub struct CompiledExtractor {
     pub source_label: String,
     pub required: bool,
     pub sensitive: bool,
+    pub fallback: Option<String>,
 }
 
 /// Pre-compiled JSON assertion attached to a [`CompiledStep`].
@@ -290,6 +517,8 @@ pub struct CompiledStep {
     pub order_number: usize,
     pub id: String,
     pub name: String,
+    pub phase: StepLifecyclePhase,
+    pub use_auth: bool,
     pub method: Method,
     pub url_template: TemplateString,
     pub target_preview: String,
@@ -309,6 +538,8 @@ pub struct CompiledScenario {
     pub name: Option<String>,
     pub base_url: Option<String>,
     pub initial_variables: Vec<(String, String, bool)>,
+    pub run_setup_steps: Vec<CompiledStep>,
+    pub vu_setup_steps: Vec<CompiledStep>,
     pub steps: Vec<CompiledStep>,
     pub unique_host_count: usize,
     pub sensitive_var_names: HashSet<String>,
@@ -350,7 +581,7 @@ impl CompiledStep {
             || self
                 .extractors
                 .iter()
-                .any(|ex| matches!(ex.source, CompiledExtractorSource::JsonPath(_)))
+                .any(|ex| ex.source.needs_body_buffer())
     }
 
     /// Builds a [`reqwest::Request`] by resolving URL, headers, and body against `vars` and `built_ins`.
@@ -359,16 +590,37 @@ impl CompiledStep {
         vars: &HashMap<String, String>,
         built_ins: &BuiltInVars,
     ) -> Result<(Request, String, HeaderMap), String> {
-        let rendered_url = self.url_template.render(vars, built_ins);
+        self.build_request_with_auth(vars, built_ins, None, None)
+    }
+
+    /// Builds a [`reqwest::Request`] and optionally injects the active auth token when `self.use_auth` is `true`.
+    pub fn build_request_with_auth(
+        &self,
+        vars: &HashMap<String, String>,
+        built_ins: &BuiltInVars,
+        auth_cfg: Option<&CompiledAuthConfig>,
+        token: Option<&AcquiredToken>,
+    ) -> Result<(Request, String, HeaderMap), String> {
+        let auth_overlay = match (self.use_auth, auth_cfg, token) {
+            (true, Some(cfg), Some(tok)) => {
+                Some((cfg.variable_name.as_str(), tok.raw_token.as_str()))
+            }
+            _ => None,
+        };
+
+        let rendered_url = self
+            .url_template
+            .render_with_extra(vars, built_ins, auth_overlay);
         let parsed_url = Url::parse(&rendered_url)
             .map_err(|err| format!("failed to build URL '{rendered_url}': {err}"))?;
-        let sanitized_url = sanitize_url(&parsed_url);
 
         let mut request = Request::new(self.method.clone(), parsed_url);
-        let mut resolved_headers = HeaderMap::with_capacity(self.headers.len());
+        let mut resolved_headers = HeaderMap::with_capacity(self.headers.len() + 1);
 
         for hdr in &self.headers {
-            let rendered_val = hdr.value_template.render(vars, built_ins);
+            let rendered_val = hdr
+                .value_template
+                .render_with_extra(vars, built_ins, auth_overlay);
             let val = HeaderValue::from_str(rendered_val.trim()).map_err(|err| {
                 format!(
                     "invalid rendered value for header '{}': {err}",
@@ -379,13 +631,13 @@ impl CompiledStep {
         }
 
         if !resolved_headers.is_empty() {
-            *request.headers_mut() = resolved_headers.clone();
+            *request.headers_mut() = resolved_headers;
         }
 
         if let Some(ref body_tpl) = self.body {
             match body_tpl {
                 CompiledBody::Text(tpl) => {
-                    let rendered_body = tpl.render(vars, built_ins);
+                    let rendered_body = tpl.render_with_extra(vars, built_ins, auth_overlay);
                     *request.body_mut() = Some(Body::from(rendered_body));
                 }
                 CompiledBody::Binary(bytes) => {
@@ -394,11 +646,19 @@ impl CompiledStep {
             }
         }
 
+        if self.use_auth {
+            if let (Some(cfg), Some(tok)) = (auth_cfg, token) {
+                cfg.injection.apply_to_request(&mut request, tok);
+            }
+        }
+
         if let Some(step_timeout) = self.timeout {
             *request.timeout_mut() = Some(step_timeout);
         }
 
-        Ok((request, sanitized_url, resolved_headers))
+        let sanitized_url = sanitize_url(request.url());
+        let final_headers = request.headers().clone();
+        Ok((request, sanitized_url, final_headers))
     }
 
     /// Evaluates status expectations, JSON checks, and response extractors against a response.
@@ -411,6 +671,32 @@ impl CompiledStep {
         resp_headers: &HeaderMap,
         body_bytes: Option<&[u8]>,
         vars: &mut HashMap<String, String>,
+        collect_diagnostics: bool,
+    ) -> StepEvaluationResult {
+        self.evaluate_response_with_context(
+            status,
+            resp_headers,
+            body_bytes,
+            vars,
+            None,
+            0,
+            0,
+            collect_diagnostics,
+        )
+    }
+
+    /// Evaluates status expectations, JSON checks, and extractors with `(vu_id, iteration)`
+    /// context and optional `list_pools` capture for `RunSetup`/`VuSetup` phases.
+    #[allow(clippy::too_many_arguments)]
+    pub fn evaluate_response_with_context(
+        &self,
+        status: StatusCode,
+        resp_headers: &HeaderMap,
+        body_bytes: Option<&[u8]>,
+        vars: &mut HashMap<String, String>,
+        mut list_pools: Option<&mut HashMap<String, SharedListPool>>,
+        vu_id: usize,
+        iteration: u64,
         collect_diagnostics: bool,
     ) -> StepEvaluationResult {
         let code = status.as_u16();
@@ -446,7 +732,7 @@ impl CompiledStep {
             || self
                 .extractors
                 .iter()
-                .any(|ex| matches!(ex.source, CompiledExtractorSource::JsonPath(_)));
+                .any(|ex| ex.source.needs_json());
 
         let parsed_json: Option<Result<serde_json::Value, String>> = if needs_json {
             match body_bytes {
@@ -522,33 +808,21 @@ impl CompiledStep {
         };
 
         for ex in &self.extractors {
-            let extracted_res: Result<String, String> = match &ex.source {
-                CompiledExtractorSource::StatusCode => Ok(code.to_string()),
-                CompiledExtractorSource::Header(header_name) => resp_headers
-                    .get(header_name)
-                    .ok_or_else(|| format!("response header '{}' missing", header_name.as_str()))
-                    .and_then(|hv| {
-                        hv.to_str()
-                            .map(|s| s.to_string())
-                            .map_err(|_| format!("header '{}' is not valid UTF-8", header_name.as_str()))
-                    }),
-                CompiledExtractorSource::Cookie(cookie_name) => {
-                    extract_cookie_from_headers(resp_headers, cookie_name)
-                        .ok_or_else(|| format!("Set-Cookie '{}' not found", cookie_name))
-                }
-                CompiledExtractorSource::JsonPath(expr) => match parsed_json.as_ref() {
-                    Some(Ok(doc)) => match expr.resolve(doc) {
-                        Some(val) => json_value_to_string(val),
-                        None => Err(format!("JSON path '{}' not found", expr.raw)),
-                    },
-                    Some(Err(err)) => Err(err.clone()),
-                    None => Err("JSON response body unavailable".to_string()),
-                },
-            };
+            let extracted_res = ex.source.extract_for_vu(
+                code,
+                resp_headers,
+                body_bytes,
+                parsed_json.as_ref(),
+                vu_id,
+                iteration,
+            );
 
             match extracted_res {
-                Ok(val) => {
+                Ok(ExtractedSelection::Scalar(val)) => {
                     vars.insert(ex.name.clone(), val.clone());
+                    if let Some(ref mut pools) = list_pools {
+                        pools.remove(&ex.name);
+                    }
                     if collect_diagnostics {
                         extracted.push(ExtractedVarOutcome {
                             name: ex.name.clone(),
@@ -560,7 +834,43 @@ impl CompiledStep {
                         });
                     }
                 }
+                Ok(ExtractedSelection::List { pool, selected }) => {
+                    vars.insert(ex.name.clone(), selected.clone());
+                    if let Some(ref mut pools) = list_pools {
+                        pools.insert(ex.name.clone(), pool);
+                    }
+                    if collect_diagnostics {
+                        extracted.push(ExtractedVarOutcome {
+                            name: ex.name.clone(),
+                            source: ex.source_label.clone(),
+                            raw_value: Some(selected),
+                            sensitive: ex.sensitive,
+                            required: ex.required,
+                            error: None,
+                        });
+                    }
+                }
                 Err(err) => {
+                    if !ex.required {
+                        if let Some(ref fallback_val) = ex.fallback {
+                            vars.insert(ex.name.clone(), fallback_val.clone());
+                            if let Some(ref mut pools) = list_pools {
+                                pools.remove(&ex.name);
+                            }
+                            if collect_diagnostics {
+                                extracted.push(ExtractedVarOutcome {
+                                    name: ex.name.clone(),
+                                    source: ex.source_label.clone(),
+                                    raw_value: Some(fallback_val.clone()),
+                                    sensitive: ex.sensitive,
+                                    required: ex.required,
+                                    error: None,
+                                });
+                            }
+                            continue;
+                        }
+                    }
+
                     if ex.required && failure_kind.is_none() {
                         failure_kind = Some(StepFailureKind::ExtractionFailed);
                         error_message = Some(format!("ExtractionFailed({})", ex.name));
@@ -590,7 +900,7 @@ impl CompiledStep {
 }
 
 impl CompiledScenario {
-    /// Returns redacted metadata descriptors for all compiled steps in execution order.
+    /// Returns redacted metadata descriptors for all compiled iteration steps in execution order.
     pub fn step_metas(&self) -> Vec<ScenarioStepMeta> {
         self.steps
             .iter()
@@ -599,11 +909,18 @@ impl CompiledScenario {
                 order_number: step.order_number,
                 id: step.id.clone(),
                 name: step.name.clone(),
+                phase: step.phase,
+                use_auth: step.use_auth,
                 method: step.method.as_str().to_string(),
                 target_preview: step.target_preview.clone(),
                 on_failure: step.on_failure,
             })
             .collect()
+    }
+
+    /// Returns the total number of enabled setup steps (`RunSetup` + `VuSetup`).
+    pub fn setup_step_count(&self) -> usize {
+        self.run_setup_steps.len() + self.vu_setup_steps.len()
     }
 
     /// Builds a redacted [`ScenarioMetaSummary`] suitable for API metadata and exports.
@@ -664,7 +981,17 @@ pub fn sanitize_url_string_preserving_templates(raw: &str) -> String {
     trimmed.to_string()
 }
 
-/// Returns a cloned [`ScenarioConfigInput`] with sensitive headers, URL userinfo, and variables masked.
+/// Redacts URL userinfo and sensitive header values on a single [`ApiStepInput`].
+pub fn redact_step_input(step: &mut ApiStepInput) {
+    step.url = sanitize_url_string_preserving_templates(&step.url);
+    for header in &mut step.headers {
+        if is_sensitive_header(&header.name) && !header.value.is_empty() {
+            header.value = REDACTED_VALUE.to_string();
+        }
+    }
+}
+
+/// Returns a cloned [`ScenarioConfigInput`] with sensitive headers, URL userinfo, auth, and variables masked.
 pub fn redact_scenario_input(scenario: &ScenarioConfigInput) -> ScenarioConfigInput {
     let mut out = scenario.clone();
     out.base_url = out
@@ -684,13 +1011,16 @@ pub fn redact_scenario_input(scenario: &ScenarioConfigInput) -> ScenarioConfigIn
         }
     }
 
+    if let Some(ref auth) = out.auth {
+        out.auth = Some(redact_auth_config(auth));
+    }
+
+    for step in &mut out.setup_steps {
+        redact_step_input(step);
+    }
+
     for step in &mut out.steps {
-        step.url = sanitize_url_string_preserving_templates(&step.url);
-        for header in &mut step.headers {
-            if is_sensitive_header(&header.name) && !header.value.is_empty() {
-                header.value = REDACTED_VALUE.to_string();
-            }
-        }
+        redact_step_input(step);
     }
 
     out

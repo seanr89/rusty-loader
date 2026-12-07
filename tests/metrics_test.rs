@@ -259,6 +259,10 @@ fn test_benchmark_stats_json_serialization_roundtrip() {
         status_distribution,
         error_breakdown,
         scenario_stats: None,
+        auth_acquisitions: 0,
+        auth_refreshes: 0,
+        auth_failures: 0,
+        setup_steps_executed: 0,
     };
 
     let json = serde_json::to_string_pretty(&original).expect("serialization should succeed");

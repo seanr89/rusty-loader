@@ -4,21 +4,26 @@ pub mod signals;
 pub mod spawner;
 pub mod worker;
 
-pub use worker::Worker;
+pub use worker::{RunSetupContext, Worker};
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use reqwest::Client;
+use reqwest::{Client, StatusCode};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+use crate::auth::{AuthRuntimeCounters, AuthScope, TokenManager};
 use crate::client::HttpClientFactory;
 use crate::config::BenchmarkConfig;
+use crate::engine::worker::read_bounded_worker_body;
 use crate::metrics::event::MetricEvent;
+use crate::metrics::snapshot::current_timestamp_ms;
 use crate::metrics::stats::{BenchmarkStats, LiveCounters};
 use crate::metrics::{spawn_collector_with_options, TelemetryHub};
+use crate::scenario::{BuiltInVars, SharedListPool, StepFailurePolicy, MAX_EXTRACTION_BODY_BYTES};
 
 /// Maximum grace period to wait for in-flight workers to finish after cancellation.
 pub const SHUTDOWN_GRACE_PERIOD: Duration = Duration::from_secs(3);
@@ -112,9 +117,178 @@ impl TestController {
     /// Executes the full load test lifecycle and returns both the aggregated [`BenchmarkStats`]
     /// and the exact [`Instant`] at which each worker task was spawned.
     pub async fn run_with_spawn_timestamps(&self) -> Result<(BenchmarkStats, Vec<Instant>)> {
+        let cancel_token = self.cancel_token.clone();
+
+        // 0. Initialize auth TokenManager and execute RunShared auth + RunSetup before start_time.
+        let auth_counters = Arc::new(AuthRuntimeCounters::new());
+        let token_manager = match self.config.auth {
+            Some(ref auth_cfg) => Some(Arc::new(TokenManager::with_counters(
+                Arc::clone(auth_cfg),
+                Arc::clone(&auth_counters),
+            )?)),
+            None => None,
+        };
+
+        let mut run_vars: HashMap<String, String> = HashMap::new();
+        for (name, val, _) in self.config.initial_variables() {
+            run_vars.insert(name.clone(), val.clone());
+        }
+        let pre_run_builtins = BuiltInVars {
+            vu_id: 0,
+            iteration: 0,
+            timestamp_ms: current_timestamp_ms(),
+        };
+
+        if let Some(ref mgr) = token_manager {
+            if mgr.config().scope == AuthScope::RunShared {
+                mgr.get_token(0, &run_vars, &pre_run_builtins)
+                    .await
+                    .map_err(|err| anyhow::anyhow!("pre-run auth acquisition failed: {err}"))?;
+            }
+        }
+
+        let mut run_list_pools: HashMap<String, SharedListPool> = HashMap::new();
+        for step in self.config.run_setup_steps() {
+            if cancel_token.is_cancelled() {
+                anyhow::bail!("benchmark cancelled during RunSetup");
+            }
+            for (name, pool) in &run_list_pools {
+                if let Some(selected) = pool.select(0, 0) {
+                    run_vars.insert(name.clone(), selected);
+                }
+            }
+
+            let token_opt = if step.use_auth {
+                if let Some(ref mgr) = token_manager {
+                    match mgr.get_token(0, &run_vars, &pre_run_builtins).await {
+                        Ok(tok) => Some(tok),
+                        Err(err) if step.on_failure == StepFailurePolicy::AbortIteration => {
+                            anyhow::bail!("RunSetup step '{}' auth failed: {err}", step.name);
+                        }
+                        Err(_) => None,
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            let auth_cfg = token_manager.as_ref().map(|m| m.config().as_ref());
+            let (request, _, _) = step
+                .build_request_with_auth(&run_vars, &pre_run_builtins, auth_cfg, token_opt.as_deref())
+                .map_err(|err| anyhow::anyhow!("RunSetup step '{}' request build failed: {err}", step.name))?;
+
+            auth_counters.record_setup_step();
+            let mut response = match self.client.execute(request).await {
+                Ok(resp) => resp,
+                Err(err) => {
+                    if step.on_failure == StepFailurePolicy::AbortIteration {
+                        anyhow::bail!("RunSetup step '{}' failed: {err}", step.name);
+                    }
+                    continue;
+                }
+            };
+
+            if response.status() == StatusCode::UNAUTHORIZED && step.use_auth {
+                if let (Some(ref mgr), Some(ref seen_tok)) = (&token_manager, &token_opt) {
+                    if mgr.config().refresh_on_401 {
+                        if let Ok(Some(new_tok)) = mgr
+                            .refresh_after_unauthorized(
+                                0,
+                                seen_tok.generation,
+                                &run_vars,
+                                &pre_run_builtins,
+                            )
+                            .await
+                        {
+                            drop(response);
+                            let (retry_req, _, _) = step
+                                .build_request_with_auth(
+                                    &run_vars,
+                                    &pre_run_builtins,
+                                    auth_cfg,
+                                    Some(new_tok.as_ref()),
+                                )
+                                .map_err(|err| {
+                                    anyhow::anyhow!(
+                                        "RunSetup step '{}' retry build failed: {err}",
+                                        step.name
+                                    )
+                                })?;
+                            auth_counters.record_setup_step();
+                            response = match self.client.execute(retry_req).await {
+                                Ok(r2) => r2,
+                                Err(err) => {
+                                    if step.on_failure == StepFailurePolicy::AbortIteration {
+                                        anyhow::bail!(
+                                            "RunSetup step '{}' retry failed: {err}",
+                                            step.name
+                                        );
+                                    }
+                                    continue;
+                                }
+                            };
+                        }
+                    }
+                }
+            }
+
+            let status = response.status();
+            let resp_headers = response.headers().clone();
+            let body_bytes = if step.needs_body_buffer() {
+                match read_bounded_worker_body(&mut response, MAX_EXTRACTION_BODY_BYTES).await {
+                    Ok(Some(bytes)) => Some(bytes),
+                    Ok(None) => {
+                        if step.on_failure == StepFailurePolicy::AbortIteration {
+                            anyhow::bail!(
+                                "RunSetup step '{}' response exceeded extraction body limit",
+                                step.name
+                            );
+                        }
+                        continue;
+                    }
+                    Err(err) => {
+                        if step.on_failure == StepFailurePolicy::AbortIteration {
+                            anyhow::bail!(
+                                "RunSetup step '{}' body read failed: {err}",
+                                step.name
+                            );
+                        }
+                        continue;
+                    }
+                }
+            } else {
+                while let Ok(Some(_)) = response.chunk().await {}
+                None
+            };
+
+            let eval = step.evaluate_response_with_context(
+                status,
+                &resp_headers,
+                body_bytes.as_deref(),
+                &mut run_vars,
+                Some(&mut run_list_pools),
+                0,
+                0,
+                false,
+            );
+            if !eval.passed && step.on_failure == StepFailurePolicy::AbortIteration {
+                anyhow::bail!(
+                    "RunSetup step '{}' failed: {}",
+                    step.name,
+                    eval.error_message.unwrap_or_else(|| "step failed".to_string())
+                );
+            }
+        }
+
+        let run_setup_ctx = Arc::new(RunSetupContext {
+            vars: run_vars,
+            list_pools: run_list_pools,
+        });
+
         let (tx, rx) = mpsc::unbounded_channel::<MetricEvent>();
         let start_time = Instant::now();
-        let cancel_token = self.cancel_token.clone();
 
         // 1. Spawn the metrics collector task.
         let scenario_steps = self.config.scenario.as_ref().map(|s| s.step_metas());
@@ -129,12 +303,15 @@ impl TestController {
         // 2. Spawn the worker pool (immediately if ramp_up == 0, or concurrently across ramp_up).
         let (mut immediate_handles, mut immediate_timestamps, spawner_handle) =
             if self.config.ramp_up.is_zero() {
-                let (handles, timestamps) = spawner::spawn_workers_with_counters(
+                let (handles, timestamps) = spawner::spawn_workers_with_context(
                     Arc::clone(&self.config),
                     self.client.clone(),
                     tx,
                     cancel_token.clone(),
                     Some(Arc::clone(&self.counters)),
+                    token_manager.clone(),
+                    Some(Arc::clone(&run_setup_ctx)),
+                    Some(Arc::clone(&auth_counters)),
                 )
                 .await;
                 (handles, timestamps, None)
@@ -143,13 +320,19 @@ impl TestController {
                 let spawner_client = self.client.clone();
                 let spawner_token = cancel_token.clone();
                 let spawner_counters = Arc::clone(&self.counters);
+                let spawner_mgr = token_manager.clone();
+                let spawner_setup = Some(Arc::clone(&run_setup_ctx));
+                let spawner_auth_counters = Some(Arc::clone(&auth_counters));
                 let handle = tokio::spawn(async move {
-                    spawner::spawn_workers_with_counters(
+                    spawner::spawn_workers_with_context(
                         spawner_config,
                         spawner_client,
                         tx,
                         spawner_token,
                         Some(spawner_counters),
+                        spawner_mgr,
+                        spawner_setup,
+                        spawner_auth_counters,
                     )
                     .await
                 });
@@ -207,9 +390,14 @@ impl TestController {
         }
 
         // 6. All worker senders and the spawner sender have now been dropped; await collector EOF.
-        let stats = collector_handle
+        let mut stats = collector_handle
             .await
             .context("metrics collector task panicked")?;
+        let (acq, ref_, fail, setup_exec) = auth_counters.snapshot();
+        stats.auth_acquisitions = acq;
+        stats.auth_refreshes = ref_;
+        stats.auth_failures = fail;
+        stats.setup_steps_executed = setup_exec;
 
         Ok((stats, spawn_timestamps))
     }
@@ -237,6 +425,9 @@ mod tests {
             output_csv: None,
             output_pdf: None,
             scenario: None,
+            auth: None,
+            single_target: None,
+            setup: None,
         }
     }
 

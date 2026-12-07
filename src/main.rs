@@ -10,8 +10,8 @@ use rusty_loader::cli::{parse_header, Cli};
 #[cfg(feature = "gui")]
 use rusty_loader::config::redact_config_input;
 use rusty_loader::config::{
-    validate_input_with_review, BenchmarkConfig, BenchmarkConfigInput, BodyMode, GuiConfig,
-    HeaderEntry,
+    auth_input_from_cli, validate_input_with_review, BenchmarkConfig, BenchmarkConfigInput,
+    BodyMode, GuiConfig, HeaderEntry,
 };
 use rusty_loader::engine::TestController;
 #[cfg(feature = "gui")]
@@ -108,10 +108,13 @@ fn load_scenario_with_cli_overrides(
     if let Some(ref p) = cli.output_pdf {
         input.output_pdf = Some(p.clone());
     }
+    if let Some(cli_auth) = auth_input_from_cli(cli)? {
+        input.auth = Some(cli_auth);
+    }
     Ok(input)
 }
 
-fn single_input_from_cli(cli: &Cli) -> BenchmarkConfigInput {
+fn single_input_from_cli(cli: &Cli) -> Result<BenchmarkConfigInput> {
     let headers = cli
         .headers
         .iter()
@@ -137,7 +140,9 @@ fn single_input_from_cli(cli: &Cli) -> BenchmarkConfigInput {
         _ => (BodyMode::None, None, None),
     };
 
-    BenchmarkConfigInput {
+    let auth = auth_input_from_cli(cli)?;
+
+    Ok(BenchmarkConfigInput {
         mode: RequestMode::Single,
         url: cli.url.clone(),
         method: cli.method,
@@ -152,8 +157,10 @@ fn single_input_from_cli(cli: &Cli) -> BenchmarkConfigInput {
         output_json: cli.output_json.clone(),
         output_csv: cli.output_csv.clone(),
         output_pdf: cli.output_pdf.clone(),
+        auth,
+        setup_steps: Vec::new(),
         scenario: None,
-    }
+    })
 }
 
 fn initial_input_from_cli(
@@ -172,7 +179,7 @@ fn initial_input_from_cli(
         return Ok(None);
     }
 
-    Ok(Some(single_input_from_cli(cli)))
+    Ok(Some(single_input_from_cli(cli)?))
 }
 
 #[cfg(feature = "gui")]
@@ -214,7 +221,7 @@ async fn run_cli_benchmark(cli: Cli, matches: ArgMatches) -> Result<()> {
     if cli.review {
         let input = match cli.scenario.as_deref() {
             Some(path) => load_scenario_with_cli_overrides(&cli, &matches, path)?,
-            None => single_input_from_cli(&cli),
+            None => single_input_from_cli(&cli)?,
         };
         let (report, review_opt) = validate_input_with_review(&input, Some(OsLimits::detect()));
         if let Some(review) = review_opt {
@@ -244,7 +251,11 @@ async fn run_cli_benchmark(cli: Cli, matches: ArgMatches) -> Result<()> {
         (cfg, Some(input))
     } else {
         let cfg = BenchmarkConfig::from_cli(cli.clone())?;
-        let input = gui_config.enabled.then(|| single_input_from_cli(&cli));
+        let input = if gui_config.enabled {
+            Some(single_input_from_cli(&cli)?)
+        } else {
+            None
+        };
         (cfg, input)
     };
 

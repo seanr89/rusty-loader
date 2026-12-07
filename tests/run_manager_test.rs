@@ -5,6 +5,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use reqwest::StatusCode;
+use rusty_loader::auth::{
+    AuthBodyMode, AuthConfigInput, AuthFormField, AuthScope, TokenExpiryPolicy, TokenInjection,
+};
 use rusty_loader::cli::HttpMethod;
 use rusty_loader::config::{BenchmarkConfigInput, BodyMode, HeaderEntry, ValidationReport};
 use rusty_loader::gui::{
@@ -14,7 +17,10 @@ use rusty_loader::gui::{
 use rusty_loader::metrics::{BenchmarkStats, TelemetryPhase};
 use rusty_loader::presets::{PresetStore, PresetsPayload, SavedPreset};
 use rusty_loader::reporter::JsonReport;
-use rusty_loader::scenario::RequestMode;
+use rusty_loader::scenario::{
+    ApiStepInput, ExtractorSource, RequestMode, StepAssertionsInput, StepFailurePolicy,
+    StepLifecyclePhase,
+};
 use tempfile::TempDir;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -1154,4 +1160,199 @@ async fn test_delete_apis_auth_precedence_and_active_run_isolation() {
     assert_eq!(reloaded_runs[0].run_id, active_id);
     assert_eq!(reloaded_runs[0].phase, TelemetryPhase::Stopped);
     let _ = RequestMode::Single;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_run_history_and_exports_redact_auth_and_setup_secrets() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/oauth/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "access_token": "acquired-run-secret-jwt-999",
+            "expires_in": 300
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/seed"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
+            "id": "seed_1"
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/work"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("ok"))
+        .mount(&server)
+        .await;
+
+    let store_dir = TempDir::new().expect("store dir");
+    let presets = Arc::new(
+        PresetStore::load_from_dir(store_dir.path().to_path_buf()).expect("load presets"),
+    );
+    let manager = Arc::new(
+        RunManager::load_from_dir(store_dir.path().to_path_buf()).expect("load run manager"),
+    );
+    let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+    let handle = start_interactive_gui_server(
+        addr,
+        Arc::clone(&manager),
+        Arc::clone(&presets),
+        None,
+        None,
+    )
+    .await
+    .expect("start interactive server");
+    let base_url = handle.url();
+    let token = handle.session_token().to_string();
+    let client = local_client(true);
+
+    let cfg = BenchmarkConfigInput {
+        url: format!("{}/v1/work", server.uri()),
+        method: HttpMethod::Get,
+        concurrency: 2,
+        duration: "250ms".to_string(),
+        auth: Some(AuthConfigInput {
+            enabled: true,
+            method: HttpMethod::Post,
+            url: format!("{}/oauth/token", server.uri()),
+            headers: vec![HeaderEntry {
+                name: "X-Auth-Key".to_string(),
+                value: "auth-header-secret-777".to_string(),
+                enabled: true,
+            }],
+            body_mode: AuthBodyMode::FormUrlEncoded,
+            form_fields: vec![
+                AuthFormField {
+                    key: "grant_type".to_string(),
+                    value: "client_credentials".to_string(),
+                    sensitive: false,
+                    enabled: true,
+                },
+                AuthFormField {
+                    key: "client_secret".to_string(),
+                    value: "auth-form-secret-888".to_string(),
+                    sensitive: true,
+                    enabled: true,
+                },
+            ],
+            body: Some(r#"{"client_secret":"auth-raw-secret-666"}"#.to_string()),
+            body_file: None,
+            token_source: ExtractorSource::JsonPath {
+                path: "$.access_token".to_string(),
+            },
+            variable_name: "access_token".to_string(),
+            injection: TokenInjection::BearerHeader,
+            scope: AuthScope::RunShared,
+            expiry: TokenExpiryPolicy::default(),
+            timeout: None,
+        }),
+        setup_steps: vec![ApiStepInput {
+            id: "seed".to_string(),
+            name: "Seed".to_string(),
+            phase: StepLifecyclePhase::RunSetup,
+            use_auth: true,
+            enabled: true,
+            method: HttpMethod::Post,
+            url: format!("{}/v1/seed", server.uri()),
+            headers: vec![HeaderEntry {
+                name: "X-Setup-Secret".to_string(),
+                value: "setup-secret-555".to_string(),
+                enabled: true,
+            }],
+            body_mode: BodyMode::None,
+            body: None,
+            body_file: None,
+            timeout: None,
+            think_time: None,
+            extractors: Vec::new(),
+            assertions: StepAssertionsInput::default(),
+            on_failure: StepFailurePolicy::AbortIteration,
+        }],
+        ..Default::default()
+    };
+
+    let start_resp = client
+        .post(format!("{base_url}/api/runs"))
+        .header("X-RL-Session", &token)
+        .json(&serde_json::json!({ "config": cfg, "preset_name": "Auth Run" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(start_resp.status(), StatusCode::ACCEPTED);
+    let run_id = start_resp.json::<serde_json::Value>().await.unwrap()["run_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if manager.get_run(&run_id).is_some() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for auth run");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    // Verify run_history.json, /api/runs/{id}, and JSON/CSV/PDF exports mask all secrets
+    let history_path = manager.history_file_path().unwrap().to_path_buf();
+    let history_raw = std::fs::read_to_string(&history_path).unwrap();
+    let detail_raw = client
+        .get(format!("{base_url}/api/runs/{run_id}"))
+        .header("X-RL-Session", &token)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let json_export = client
+        .get(format!("{base_url}/api/export/json?run_id={run_id}"))
+        .header("X-RL-Session", &token)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let csv_export = client
+        .get(format!("{base_url}/api/export/csv?run_id={run_id}"))
+        .header("X-RL-Session", &token)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let pdf_bytes = client
+        .get(format!("{base_url}/api/export/pdf?run_id={run_id}"))
+        .header("X-RL-Session", &token)
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let pdf_lossy = String::from_utf8_lossy(&pdf_bytes);
+
+    for secret in [
+        "acquired-run-secret-jwt-999",
+        "auth-header-secret-777",
+        "auth-form-secret-888",
+        "auth-raw-secret-666",
+        "setup-secret-555",
+    ] {
+        assert!(!history_raw.contains(secret), "run_history.json leaked {secret}");
+        assert!(!detail_raw.contains(secret), "/api/runs/{{id}} leaked {secret}");
+        assert!(!json_export.contains(secret), "JSON export leaked {secret}");
+        assert!(!csv_export.contains(secret), "CSV export leaked {secret}");
+        assert!(!pdf_lossy.contains(secret), "PDF export leaked {secret}");
+    }
+
+    let detail: CompletedRunRecord = serde_json::from_str(&detail_raw).unwrap();
+    assert_eq!(detail.meta.setup_step_count, 1);
+    assert!(detail.meta.auth.as_ref().is_some_and(|a| a.enabled));
+
+    manager.shutdown().await;
+    handle.shutdown().await;
 }

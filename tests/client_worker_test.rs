@@ -27,6 +27,9 @@ fn make_config(url: &str, concurrency: usize, timeout: Duration) -> BenchmarkCon
         output_csv: None,
         output_pdf: None,
         scenario: None,
+        auth: None,
+        single_target: None,
+        setup: None,
     }
 }
 

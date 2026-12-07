@@ -45,6 +45,37 @@
     504: "Gateway Timeout",
   };
 
+  const AUTH_PANEL_PREFIXES = ["cfg-auth", "studio-auth"];
+
+  function createDefaultAuthConfig() {
+    return {
+      enabled: false,
+      method: "POST",
+      url: "",
+      headers: [],
+      body_mode: "none",
+      form_fields: [],
+      body: "",
+      body_file: "",
+      token_source: { type: "json_path", path: "$.access_token" },
+      variable_name: "access_token",
+      injection: {
+        type: "bearer_header",
+        header_name: "X-Auth-Token",
+        prefix: "Bearer ",
+        param_name: "access_token",
+      },
+      scope: "run_shared",
+      expiry: {
+        expires_in_path: "",
+        fixed_ttl: "",
+        refresh_margin: "30s",
+        refresh_on_401: true,
+      },
+      timeout: "",
+    };
+  }
+
   const state = {
     mode: "cli",
     system: null,
@@ -78,6 +109,10 @@
     formDirty: false,
     bodyMode: "none",
     headers: [],
+    auth: createDefaultAuthConfig(),
+    setupSteps: [],
+    authTestBusy: false,
+    authTestResult: null,
     activeView: "monitor",
     configMode: "single",
     scenario: {
@@ -215,6 +250,13 @@
     cfgOutputJson: document.getElementById("cfg-output-json"),
     cfgOutputCsv: document.getElementById("cfg-output-csv"),
     cfgOutputPdf: document.getElementById("cfg-output-pdf"),
+    cfgAuthDetails: document.getElementById("cfg-auth-details"),
+    studioAuthDetails: document.getElementById("studio-auth-details"),
+    cfgSetupDetails: document.getElementById("cfg-setup-details"),
+    cfgSetupCount: document.getElementById("cfg-setup-count"),
+    cfgAddSetupStepBtn: document.getElementById("cfg-add-setup-step-btn"),
+    cfgVarChips: document.getElementById("cfg-var-chips"),
+    cfgSetupStepsList: document.getElementById("cfg-setup-steps-list"),
     configOsWarning: document.getElementById("config-os-warning"),
     configFormError: document.getElementById("config-form-error"),
     startRunBtn: document.getElementById("start-run-btn"),
@@ -306,9 +348,12 @@
     studioAddInitVarBtn: document.getElementById("studio-add-init-var-btn"),
     studioInitVarsList: document.getElementById("studio-init-vars-list"),
     studioValidationBanner: document.getElementById("studio-validation-banner"),
+    studioSetupPipelineCount: document.getElementById("studio-setup-pipeline-count"),
+    studioAddSetupStepBtn: document.getElementById("studio-add-setup-step-btn"),
+    studioSetupPipelineList: document.getElementById("studio-setup-pipeline-list"),
     studioPipelineCount: document.getElementById("studio-pipeline-count"),
     studioAddStepBtn: document.getElementById("studio-add-step-btn"),
-    stepPipelineList: document.getElementById("step-pipeline-list"),
+    stepPipelineList: document.getElementById("studio-pipeline-list"),
     studioWorkspaceTablist: document.getElementById("studio-workspace-tablist"),
     studioTabs: Array.from(document.querySelectorAll('[role="tab"][data-studio-tab]')),
     studioPanels: {
@@ -319,6 +364,8 @@
     stepEditorForm: document.getElementById("step-editor-form"),
     stepNameInput: document.getElementById("step-name-input"),
     stepMethodSelect: document.getElementById("step-method-select"),
+    stepPhaseSelect: document.getElementById("step-phase-select"),
+    stepUseAuthCheckbox: document.getElementById("step-use-auth-checkbox"),
     stepEnabledCheckbox: document.getElementById("step-enabled-checkbox"),
     stepUrlInput: document.getElementById("step-url-input"),
     stepVarChips: document.getElementById("step-var-chips"),
@@ -775,6 +822,15 @@
     if (meta.preset_name) {
       rows.unshift(["Preset", meta.preset_name]);
     }
+    if (meta.auth && meta.auth.enabled) {
+      rows.push([
+        "Auth Token Provider",
+        `${meta.auth.method || "POST"} ${meta.auth.target_preview || "--"} (${meta.auth.scope || "run_shared"}, ${meta.auth.injection_summary || "bearer"}, var: ${meta.auth.variable_name || "access_token"})`,
+      ]);
+    }
+    if (Number(meta.setup_step_count || 0) > 0) {
+      rows.push(["Pre-Run Setup Steps", String(meta.setup_step_count)]);
+    }
     if (isSeq && Array.isArray(meta.scenario.steps)) {
       for (const st of meta.scenario.steps) {
         rows.push([
@@ -1183,6 +1239,20 @@
       ["Std Dev", formatMs(lat.std_dev_ms)],
       ["Transfer Rate", formatRate(stats.bytes_per_sec)],
     ];
+    if (
+      (stats.auth_acquisitions || 0) > 0 ||
+      (stats.auth_refreshes || 0) > 0 ||
+      (stats.auth_failures || 0) > 0
+    ) {
+      summaryItems.push(
+        ["Auth Acquisitions", formatNumber(stats.auth_acquisitions || 0)],
+        ["Auth Refreshes", formatNumber(stats.auth_refreshes || 0)],
+        ["Auth Failures", formatNumber(stats.auth_failures || 0)]
+      );
+    }
+    if ((stats.setup_steps_executed || 0) > 0) {
+      summaryItems.push(["Setup Steps Executed", formatNumber(stats.setup_steps_executed || 0)]);
+    }
 
     els.finalDurationMeta.textContent = `Completed in ${stats.total_duration_secs.toFixed(2)}s`;
     els.finalSummaryGrid.replaceChildren();
@@ -1994,6 +2064,9 @@
       valInput.placeholder = "Value";
       valInput.value = entry.value || "";
       valInput.setAttribute("aria-label", `Header ${idx + 1} value`);
+      valInput.addEventListener("focus", () => {
+        lastFocusedSingleInput = valInput;
+      });
 
       const syncSensitiveType = () => {
         const sensitive = isSensitiveHeaderName(nameInput.value);
@@ -2047,6 +2120,1056 @@
     });
   }
 
+  let lastFocusedSingleInput = null;
+
+  function isSensitiveAuthFieldKey(key) {
+    const lower = String(key || "").trim().toLowerCase();
+    return (
+      lower.includes("secret") ||
+      lower.includes("password") ||
+      lower.includes("token") ||
+      lower.includes("key") ||
+      lower.includes("credential") ||
+      lower.includes("pass")
+    );
+  }
+
+  function normalizeRegexTarget(target) {
+    if (!target || typeof target !== "object") return { type: "body" };
+    if (target.type === "header") return { type: "header", name: target.name || "" };
+    if (target.type === "json_path") return { type: "json_path", path: target.path || "" };
+    return { type: "body" };
+  }
+
+  function serializeRegexTarget(target) {
+    if (!target || target.type === "body") return { type: "body" };
+    if (target.type === "header") return { type: "header", name: (target.name || "").trim() };
+    if (target.type === "json_path") return { type: "json_path", path: (target.path || "").trim() };
+    return { type: "body" };
+  }
+
+  function normalizeListSelection(sel) {
+    if (!sel) return { type: "first" };
+    if (typeof sel === "string") {
+      if (sel === "by_vu_id" || sel === "round_robin" || sel === "random") return { type: sel };
+      return { type: "first" };
+    }
+    if (sel.type === "index") return { type: "index", index: Math.max(0, Number(sel.index || 0)) };
+    if (sel.type === "by_vu_id" || sel.type === "round_robin" || sel.type === "random") {
+      return { type: sel.type };
+    }
+    return { type: "first" };
+  }
+
+  function serializeListSelection(sel) {
+    if (!sel || !sel.type || sel.type === "first") return { type: "first" };
+    if (sel.type === "index") return { type: "index", index: Math.max(0, Math.floor(Number(sel.index || 0))) };
+    if (sel.type === "by_vu_id" || sel.type === "round_robin" || sel.type === "random") {
+      return { type: sel.type };
+    }
+    return { type: "first" };
+  }
+
+  function serializeExtractorSource(src) {
+    if (!src || !src.type) return { type: "json_path", path: "$.data" };
+    if (src.type === "json_path") return { type: "json_path", path: src.path || "" };
+    if (src.type === "header") return { type: "header", name: src.name || "" };
+    if (src.type === "cookie") return { type: "cookie", name: src.name || "" };
+    if (src.type === "regex") {
+      const parsedGroup = Number(src.group);
+      return {
+        type: "regex",
+        target: serializeRegexTarget(src.target),
+        pattern: src.pattern || "",
+        group: Number.isInteger(parsedGroup) && parsedGroup >= 0 ? parsedGroup : 1,
+      };
+    }
+    if (src.type === "json_list") {
+      return {
+        type: "json_list",
+        path: src.path || "",
+        select: serializeListSelection(src.select),
+      };
+    }
+    return { type: "status_code" };
+  }
+
+  function normalizeAuthConfig(rawAuth) {
+    const def = createDefaultAuthConfig();
+    if (!rawAuth || typeof rawAuth !== "object") return def;
+    const inj = rawAuth.injection || {};
+    const exp = rawAuth.expiry || {};
+    return {
+      enabled: Boolean(rawAuth.enabled),
+      method: String(rawAuth.method || "POST").toUpperCase(),
+      url: rawAuth.url || "",
+      headers: Array.isArray(rawAuth.headers)
+        ? rawAuth.headers.map((h) => ({
+            name: h.name || "",
+            value: h.value || "",
+            enabled: h.enabled !== false,
+            _revealed: false,
+          }))
+        : [],
+      body_mode: rawAuth.body_mode || "none",
+      form_fields: Array.isArray(rawAuth.form_fields)
+        ? rawAuth.form_fields.map((f) => ({
+            key: f.key || "",
+            value: f.value || "",
+            sensitive: Boolean(f.sensitive),
+            enabled: f.enabled !== false,
+            _revealed: false,
+          }))
+        : [],
+      body: rawAuth.body || "",
+      body_file: rawAuth.body_file || "",
+      token_source: normalizeExtractorSource(rawAuth.token_source || { type: "json_path", path: "$.access_token" }),
+      variable_name: rawAuth.variable_name || "access_token",
+      injection: {
+        type: inj.type || "bearer_header",
+        header_name: inj.header_name || "X-Auth-Token",
+        prefix: inj.prefix ?? "Bearer ",
+        param_name: inj.param_name || "access_token",
+      },
+      scope: rawAuth.scope === "per_vu" ? "per_vu" : "run_shared",
+      expiry: {
+        expires_in_path: exp.expires_in_path || "",
+        fixed_ttl: exp.fixed_ttl || "",
+        refresh_margin: exp.refresh_margin || "30s",
+        refresh_on_401: exp.refresh_on_401 !== false,
+      },
+      timeout: rawAuth.timeout || "",
+    };
+  }
+
+  function serializeAuthInjection(inj) {
+    const t = inj?.type || "bearer_header";
+    if (t === "custom_header") {
+      return {
+        type: "custom_header",
+        header_name: (inj.header_name || "").trim() || "X-Auth-Token",
+        prefix: inj.prefix ?? "",
+      };
+    }
+    if (t === "query_param") {
+      return {
+        type: "query_param",
+        param_name: (inj.param_name || "").trim() || "access_token",
+      };
+    }
+    if (t === "variable_only") {
+      return { type: "variable_only" };
+    }
+    return { type: "bearer_header" };
+  }
+
+  function serializeAuthConfig() {
+    const a = state.auth || createDefaultAuthConfig();
+    if (!a.enabled && !(a.url || "").trim()) {
+      return null;
+    }
+    return {
+      enabled: Boolean(a.enabled),
+      method: a.method || "POST",
+      url: (a.url || "").trim(),
+      headers: (a.headers || [])
+        .filter((h) => h.name.trim().length > 0 || h.value.trim().length > 0)
+        .map((h) => ({
+          name: h.name,
+          value: h.value,
+          enabled: h.enabled !== false,
+        })),
+      body_mode: a.body_mode || "none",
+      form_fields:
+        a.body_mode === "form_urlencoded"
+          ? (a.form_fields || [])
+              .filter((f) => f.key.trim().length > 0 || f.value.length > 0)
+              .map((f) => ({
+                key: f.key.trim(),
+                value: f.value,
+                sensitive: Boolean(f.sensitive),
+                enabled: f.enabled !== false,
+              }))
+          : [],
+      body: a.body_mode === "raw_json" ? a.body || "" : null,
+      body_file: a.body_mode === "file" ? (a.body_file || "").trim() || null : null,
+      token_source: serializeExtractorSource(a.token_source),
+      variable_name: (a.variable_name || "").trim() || "access_token",
+      injection: serializeAuthInjection(a.injection),
+      scope: a.scope === "per_vu" ? "per_vu" : "run_shared",
+      expiry: {
+        expires_in_path: (a.expiry?.expires_in_path || "").trim() || null,
+        fixed_ttl: (a.expiry?.fixed_ttl || "").trim() || null,
+        refresh_margin: (a.expiry?.refresh_margin || "").trim() || "30s",
+        refresh_on_401: a.expiry?.refresh_on_401 !== false,
+      },
+      timeout: (a.timeout || "").trim() || null,
+    };
+  }
+
+  function renderAuthHeadersList(container) {
+    if (!container) return;
+    container.replaceChildren();
+    (state.auth.headers || []).forEach((entry, idx) => {
+      const row = document.createElement("div");
+      row.className = "header-row";
+
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = entry.enabled !== false;
+      cb.addEventListener("change", () => {
+        entry.enabled = cb.checked;
+        markFormDirty(true);
+      });
+
+      const nameIn = document.createElement("input");
+      nameIn.type = "text";
+      nameIn.className = "control-input mono";
+      nameIn.placeholder = "Header-Name";
+      nameIn.value = entry.name || "";
+
+      const valIn = document.createElement("input");
+      valIn.className = "control-input mono";
+      valIn.placeholder = "Value";
+      valIn.value = entry.value || "";
+
+      const revBtn = document.createElement("button");
+      revBtn.type = "button";
+      revBtn.className = "btn btn-secondary btn-sm";
+      const syncSensitive = () => {
+        const sens = isSensitiveHeaderName(nameIn.value);
+        valIn.type = sens && !entry._revealed ? "password" : "text";
+        revBtn.hidden = !sens;
+        revBtn.textContent = entry._revealed ? "Hide" : "Show";
+      };
+      revBtn.addEventListener("click", () => {
+        entry._revealed = !entry._revealed;
+        syncSensitive();
+      });
+
+      nameIn.addEventListener("input", () => {
+        entry.name = nameIn.value;
+        syncSensitive();
+        markFormDirty(true);
+      });
+      valIn.addEventListener("input", () => {
+        entry.value = valIn.value;
+        markFormDirty(true);
+      });
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "btn btn-secondary btn-sm";
+      delBtn.textContent = "×";
+      delBtn.setAttribute("aria-label", `Remove auth header ${idx + 1}`);
+      delBtn.addEventListener("click", () => {
+        state.auth.headers.splice(idx, 1);
+        markFormDirty(true);
+        syncAuthPanels();
+      });
+
+      syncSensitive();
+      row.append(cb, nameIn, valIn, revBtn, delBtn);
+      container.appendChild(row);
+    });
+  }
+
+  function renderAuthFormFieldsList(container) {
+    if (!container) return;
+    container.replaceChildren();
+    (state.auth.form_fields || []).forEach((field, idx) => {
+      const row = document.createElement("div");
+      row.className = "auth-form-field-row";
+
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = field.enabled !== false;
+      cb.setAttribute("aria-label", `Enable form field ${idx + 1}`);
+      cb.addEventListener("change", () => {
+        field.enabled = cb.checked;
+        markFormDirty(true);
+      });
+
+      const keyIn = document.createElement("input");
+      keyIn.type = "text";
+      keyIn.className = "control-input mono";
+      keyIn.placeholder = "grant_type";
+      keyIn.value = field.key || "";
+
+      const valIn = document.createElement("input");
+      valIn.className = "control-input mono";
+      valIn.placeholder = "value";
+      valIn.value = field.value || "";
+
+      const sensLbl = document.createElement("label");
+      sensLbl.className = "check-toggle-label";
+      const sensCb = document.createElement("input");
+      sensCb.type = "checkbox";
+      sensCb.checked = Boolean(field.sensitive);
+      sensLbl.append(sensCb, document.createTextNode("Secret"));
+
+      const revBtn = document.createElement("button");
+      revBtn.type = "button";
+      revBtn.className = "btn btn-secondary btn-sm";
+      const syncType = () => {
+        valIn.type = field.sensitive && !field._revealed ? "password" : "text";
+        revBtn.hidden = !field.sensitive;
+        revBtn.textContent = field._revealed ? "Hide" : "Show";
+      };
+      revBtn.addEventListener("click", () => {
+        field._revealed = !field._revealed;
+        syncType();
+      });
+
+      keyIn.addEventListener("input", () => {
+        field.key = keyIn.value;
+        if (isSensitiveAuthFieldKey(field.key) && !field.sensitive) {
+          field.sensitive = true;
+          sensCb.checked = true;
+          syncType();
+        }
+        markFormDirty(true);
+      });
+      valIn.addEventListener("input", () => {
+        field.value = valIn.value;
+        markFormDirty(true);
+      });
+      sensCb.addEventListener("change", () => {
+        field.sensitive = sensCb.checked;
+        syncType();
+        markFormDirty(true);
+      });
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "btn btn-secondary btn-sm";
+      delBtn.textContent = "×";
+      delBtn.setAttribute("aria-label", `Remove form field ${idx + 1}`);
+      delBtn.addEventListener("click", () => {
+        state.auth.form_fields.splice(idx, 1);
+        markFormDirty(true);
+        syncAuthPanels();
+      });
+
+      syncType();
+      row.append(cb, keyIn, valIn, sensLbl, revBtn, delBtn);
+      container.appendChild(row);
+    });
+  }
+
+  function renderAuthTestResultInto(box) {
+    if (!box) return;
+    const res = state.authTestResult;
+    if (!res) {
+      box.hidden = true;
+      box.textContent = "";
+      box.className = "notice-banner auth-test-result";
+      return;
+    }
+    box.hidden = false;
+    if (res.busy) {
+      box.className = "notice-banner auth-test-result";
+      box.textContent = "Testing token request...";
+      return;
+    }
+    if (res.passed) {
+      box.className = "notice-banner auth-test-result is-pass";
+      const ttlPart =
+        res.expires_in_secs !== null && res.expires_in_secs !== undefined
+          ? ` | expires_in: ${res.expires_in_secs}s`
+          : "";
+      const preview = res.token_preview_redacted || `[REDACTED (len=${res.token_length ?? 0})]`;
+      box.textContent = `PASS HTTP ${res.status_code ?? 200} (${Number(res.latency_ms || 0).toFixed(1)} ms) | ${preview}${ttlPart} | ${res.injection_summary || "Bearer"}`;
+    } else {
+      box.className = "notice-banner notice-error auth-test-result";
+      const statusPart = res.status_code ? `HTTP ${res.status_code}: ` : "";
+      box.textContent = `FAIL ${statusPart}${res.error || "Token acquisition failed"}`;
+    }
+  }
+
+  function syncAuthPanel(prefix, skipSourceInput = false) {
+    const a = state.auth || createDefaultAuthConfig();
+    const get = (suffix) => document.getElementById(`${prefix}-${suffix}`);
+    const summaryPill = get("summary-pill");
+    if (summaryPill) {
+      summaryPill.className = "badge";
+      if (a.enabled) {
+        summaryPill.textContent = a.scope === "per_vu" ? "Per-VU" : "Shared";
+        summaryPill.classList.add("badge-running");
+      } else {
+        summaryPill.textContent = "Off";
+        summaryPill.classList.add("badge-idle");
+      }
+    }
+
+    const enabledEl = get("enabled");
+    if (enabledEl && !skipSourceInput) enabledEl.checked = Boolean(a.enabled);
+    const scopeEl = get("scope");
+    if (scopeEl && !skipSourceInput) scopeEl.value = a.scope || "run_shared";
+    const methodEl = get("method");
+    if (methodEl && !skipSourceInput) methodEl.value = a.method || "POST";
+    const urlEl = get("url");
+    if (urlEl && !skipSourceInput) urlEl.value = a.url || "";
+    const bodyModeEl = get("body-mode");
+    if (bodyModeEl && !skipSourceInput) bodyModeEl.value = a.body_mode || "none";
+
+    const formWrap = get("form-fields-wrap");
+    const rawWrap = get("body-raw-wrap");
+    const fileWrap = get("body-file-wrap");
+    if (formWrap) formWrap.hidden = a.body_mode !== "form_urlencoded";
+    if (rawWrap) rawWrap.hidden = a.body_mode !== "raw_json";
+    if (fileWrap) fileWrap.hidden = a.body_mode !== "file";
+
+    const bodyEl = get("body");
+    if (bodyEl && !skipSourceInput) bodyEl.value = a.body || "";
+    const bodyFileEl = get("body-file");
+    if (bodyFileEl && !skipSourceInput) bodyFileEl.value = a.body_file || "";
+
+    if (!skipSourceInput) {
+      renderAuthHeadersList(get("headers-list"));
+      renderAuthFormFieldsList(get("form-fields-list"));
+    }
+
+    const src = a.token_source || { type: "json_path", path: "$.access_token" };
+    const tokenTypeEl = get("token-type");
+    if (tokenTypeEl && !skipSourceInput) tokenTypeEl.value = src.type || "json_path";
+    const varNameEl = get("var-name");
+    if (varNameEl && !skipSourceInput) varNameEl.value = a.variable_name || "access_token";
+
+    const exprWrap = get("token-expr-wrap");
+    const exprEl = get("token-expr");
+    const regexOpts = get("token-regex-opts");
+    const regexTargetEl = get("token-regex-target");
+    const regexTargetKeyWrap = get("token-regex-target-key-wrap");
+    const regexTargetKeyEl = get("token-regex-target-key");
+    const regexGroupEl = get("token-regex-group");
+
+    if (exprWrap) exprWrap.hidden = false;
+    if (regexOpts) regexOpts.hidden = src.type !== "regex";
+    if (exprEl && !skipSourceInput) {
+      if (src.type === "json_path") {
+        exprEl.placeholder = "$.access_token";
+        exprEl.value = src.path || "";
+      } else if (src.type === "header") {
+        exprEl.placeholder = "x-auth-token";
+        exprEl.value = src.name || "";
+      } else if (src.type === "cookie") {
+        exprEl.placeholder = "session_token";
+        exprEl.value = src.name || "";
+      } else if (src.type === "regex") {
+        exprEl.placeholder = "token=([A-Za-z0-9._-]+)";
+        exprEl.value = src.pattern || "";
+      }
+    }
+    if (src.type === "regex") {
+      const rt = src.target?.type || "body";
+      if (regexTargetEl && !skipSourceInput) regexTargetEl.value = rt;
+      if (regexTargetKeyWrap) regexTargetKeyWrap.hidden = rt === "body";
+      if (regexTargetKeyEl && !skipSourceInput) {
+        regexTargetKeyEl.placeholder = rt === "header" ? "authorization" : "$.data.token";
+        regexTargetKeyEl.value = rt === "header" ? src.target?.name || "" : src.target?.path || "";
+      }
+      if (regexGroupEl && !skipSourceInput) {
+        regexGroupEl.value = String(src.group ?? 1);
+      }
+    }
+
+    const inj = a.injection || { type: "bearer_header" };
+    const injTypeEl = get("injection-type");
+    if (injTypeEl && !skipSourceInput) injTypeEl.value = inj.type || "bearer_header";
+    const injCustomWrap = get("injection-custom-wrap");
+    const injQueryWrap = get("injection-query-wrap");
+    if (injCustomWrap) injCustomWrap.hidden = inj.type !== "custom_header";
+    if (injQueryWrap) injQueryWrap.hidden = inj.type !== "query_param";
+    const injHeaderEl = get("injection-header-name");
+    if (injHeaderEl && !skipSourceInput) injHeaderEl.value = inj.header_name || "";
+    const injPrefixEl = get("injection-prefix");
+    if (injPrefixEl && !skipSourceInput) injPrefixEl.value = inj.prefix ?? "";
+    const injParamEl = get("injection-param-name");
+    if (injParamEl && !skipSourceInput) injParamEl.value = inj.param_name || "";
+
+    const exp = a.expiry || {};
+    const expPathEl = get("expires-in-path");
+    if (expPathEl && !skipSourceInput) expPathEl.value = exp.expires_in_path || "";
+    const fixedTtlEl = get("fixed-ttl");
+    if (fixedTtlEl && !skipSourceInput) fixedTtlEl.value = exp.fixed_ttl || "";
+    const marginEl = get("refresh-margin");
+    if (marginEl && !skipSourceInput) marginEl.value = exp.refresh_margin || "30s";
+    const timeoutEl = get("timeout");
+    if (timeoutEl && !skipSourceInput) timeoutEl.value = a.timeout || "";
+    const refresh401El = get("refresh-on-401");
+    if (refresh401El && !skipSourceInput) refresh401El.checked = exp.refresh_on_401 !== false;
+
+    renderAuthTestResultInto(get("test-result"));
+  }
+
+  function syncAuthPanels(exceptPrefix = null) {
+    for (const prefix of AUTH_PANEL_PREFIXES) {
+      syncAuthPanel(prefix, prefix === exceptPrefix);
+    }
+  }
+
+  async function runAuthTest() {
+    if (state.authTestBusy) return;
+    if (!(state.auth?.url || "").trim()) {
+      state.authTestResult = {
+        passed: false,
+        error: "Enter a Token Endpoint URL before testing.",
+      };
+      syncAuthPanels();
+      return;
+    }
+    state.authTestBusy = true;
+    state.authTestResult = { busy: true };
+    syncAuthPanels();
+    for (const prefix of AUTH_PANEL_PREFIXES) {
+      const btn = document.getElementById(`${prefix}-test-btn`);
+      if (btn) btn.disabled = true;
+    }
+
+    try {
+      const cfg = readFormConfig();
+      const resp = await apiFetch("/api/auth/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(cfg),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok && data.passed === undefined) {
+        state.authTestResult = {
+          passed: false,
+          status_code: resp.status,
+          error: data.error || `Auth test failed (${resp.status})`,
+        };
+      } else {
+        state.authTestResult = data;
+      }
+    } catch (err) {
+      state.authTestResult = {
+        passed: false,
+        error: err.message,
+      };
+    } finally {
+      state.authTestBusy = false;
+      for (const prefix of AUTH_PANEL_PREFIXES) {
+        const btn = document.getElementById(`${prefix}-test-btn`);
+        if (btn) btn.disabled = false;
+      }
+      syncAuthPanels();
+    }
+  }
+
+  function bindAuthPanel(prefix) {
+    const get = (suffix) => document.getElementById(`${prefix}-${suffix}`);
+    const notifyChanged = (reRenderLists = false) => {
+      markFormDirty(true);
+      syncAuthPanels(reRenderLists ? null : prefix);
+      renderSingleVarChips();
+      renderVarChips();
+      renderPipelineCards();
+    };
+
+    get("enabled")?.addEventListener("change", (e) => {
+      state.auth.enabled = e.target.checked;
+      notifyChanged(true);
+    });
+    get("scope")?.addEventListener("change", (e) => {
+      state.auth.scope = e.target.value === "per_vu" ? "per_vu" : "run_shared";
+      notifyChanged(true);
+    });
+    get("method")?.addEventListener("change", (e) => {
+      state.auth.method = e.target.value;
+      notifyChanged(false);
+    });
+    get("url")?.addEventListener("input", (e) => {
+      state.auth.url = e.target.value;
+      notifyChanged(false);
+    });
+    get("body-mode")?.addEventListener("change", (e) => {
+      state.auth.body_mode = e.target.value;
+      notifyChanged(true);
+    });
+    get("add-header-btn")?.addEventListener("click", () => {
+      state.auth.headers.push({ name: "", value: "", enabled: true, _revealed: false });
+      notifyChanged(true);
+    });
+    get("add-form-field-btn")?.addEventListener("click", () => {
+      state.auth.form_fields.push({ key: "", value: "", sensitive: false, enabled: true, _revealed: false });
+      notifyChanged(true);
+    });
+    get("body")?.addEventListener("input", (e) => {
+      state.auth.body = e.target.value;
+      notifyChanged(false);
+    });
+    get("body-file")?.addEventListener("input", (e) => {
+      state.auth.body_file = e.target.value;
+      notifyChanged(false);
+    });
+    get("choose-body-file-btn")?.addEventListener("click", async () => {
+      try {
+        const resp = await apiFetch("/api/dialog/open-body-file", { method: "POST" });
+        const data = await resp.json();
+        if (resp.ok && !data.cancelled && data.path) {
+          state.auth.body_file = data.path;
+          notifyChanged(true);
+        }
+      } catch (err) {
+        showBanner(`Unable to open file picker: ${err.message}`, true);
+      }
+    });
+
+    get("token-type")?.addEventListener("change", (e) => {
+      const t = e.target.value;
+      if (t === "header") state.auth.token_source = { type: "header", name: "x-auth-token" };
+      else if (t === "cookie") state.auth.token_source = { type: "cookie", name: "session_token" };
+      else if (t === "regex") {
+        state.auth.token_source = { type: "regex", target: { type: "body" }, pattern: "token=([A-Za-z0-9._-]+)", group: 1 };
+      } else state.auth.token_source = { type: "json_path", path: "$.access_token" };
+      notifyChanged(true);
+    });
+    get("var-name")?.addEventListener("input", (e) => {
+      state.auth.variable_name = e.target.value;
+      notifyChanged(false);
+    });
+    get("token-expr")?.addEventListener("input", (e) => {
+      const src = state.auth.token_source || { type: "json_path" };
+      if (src.type === "header" || src.type === "cookie") src.name = e.target.value;
+      else if (src.type === "regex") src.pattern = e.target.value;
+      else src.path = e.target.value;
+      notifyChanged(false);
+    });
+    get("token-regex-target")?.addEventListener("change", (e) => {
+      const rt = e.target.value;
+      if (!state.auth.token_source || state.auth.token_source.type !== "regex") return;
+      if (rt === "header") state.auth.token_source.target = { type: "header", name: "authorization" };
+      else if (rt === "json_path") state.auth.token_source.target = { type: "json_path", path: "$.data.token" };
+      else state.auth.token_source.target = { type: "body" };
+      notifyChanged(true);
+    });
+    get("token-regex-target-key")?.addEventListener("input", (e) => {
+      const src = state.auth.token_source;
+      if (!src || src.type !== "regex") return;
+      if (src.target?.type === "header") src.target.name = e.target.value;
+      else if (src.target?.type === "json_path") src.target.path = e.target.value;
+      notifyChanged(false);
+    });
+    get("token-regex-group")?.addEventListener("input", (e) => {
+      const src = state.auth.token_source;
+      if (!src || src.type !== "regex") return;
+      src.group = Math.max(0, Number(e.target.value || 1));
+      notifyChanged(false);
+    });
+
+    get("injection-type")?.addEventListener("change", (e) => {
+      state.auth.injection.type = e.target.value;
+      notifyChanged(true);
+    });
+    get("injection-header-name")?.addEventListener("input", (e) => {
+      state.auth.injection.header_name = e.target.value;
+      notifyChanged(false);
+    });
+    get("injection-prefix")?.addEventListener("input", (e) => {
+      state.auth.injection.prefix = e.target.value;
+      notifyChanged(false);
+    });
+    get("injection-param-name")?.addEventListener("input", (e) => {
+      state.auth.injection.param_name = e.target.value;
+      notifyChanged(false);
+    });
+
+    get("expires-in-path")?.addEventListener("input", (e) => {
+      state.auth.expiry.expires_in_path = e.target.value;
+      notifyChanged(false);
+    });
+    get("fixed-ttl")?.addEventListener("input", (e) => {
+      state.auth.expiry.fixed_ttl = e.target.value;
+      notifyChanged(false);
+    });
+    get("refresh-margin")?.addEventListener("input", (e) => {
+      state.auth.expiry.refresh_margin = e.target.value;
+      notifyChanged(false);
+    });
+    get("timeout")?.addEventListener("input", (e) => {
+      state.auth.timeout = e.target.value;
+      notifyChanged(false);
+    });
+    get("refresh-on-401")?.addEventListener("change", (e) => {
+      state.auth.expiry.refresh_on_401 = e.target.checked;
+      notifyChanged(false);
+    });
+    get("test-btn")?.addEventListener("click", runAuthTest);
+  }
+
+  function renderSingleVarChips() {
+    if (!els.cfgVarChips) return;
+    els.cfgVarChips.replaceChildren();
+    const lbl = document.createElement("span");
+    lbl.className = "var-chip-label";
+    lbl.textContent = "Insert {{var}}:";
+    els.cfgVarChips.appendChild(lbl);
+
+    const vars = [];
+    const seen = new Set();
+    const pushVar = (name, source) => {
+      const trimmed = String(name || "").trim();
+      if (!trimmed || seen.has(trimmed)) return;
+      seen.add(trimmed);
+      vars.push({ name: trimmed, source });
+    };
+
+    if (state.auth?.enabled) {
+      pushVar(state.auth.variable_name || "access_token", "auth");
+    }
+    for (const st of state.setupSteps || []) {
+      if (st.enabled === false) continue;
+      for (const ex of st.extractors || []) {
+        pushVar(ex.name, st.phase === "vu_setup" ? "vu_setup" : "run_setup");
+      }
+    }
+    pushVar("__vu_id", "built-in");
+    pushVar("__iteration", "built-in");
+    pushVar("__timestamp_ms", "built-in");
+
+    for (const item of vars) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "var-chip-btn";
+      btn.textContent = `{{${item.name}}}`;
+      btn.title = `Insert {{${item.name}}} (${item.source}) into Target URL, headers, or body`;
+      btn.addEventListener("click", () => {
+        const target =
+          lastFocusedSingleInput && document.contains(lastFocusedSingleInput)
+            ? lastFocusedSingleInput
+            : els.cfgUrl;
+        insertTextAtCursor(target, `{{${item.name}}}`);
+        markFormDirty(true);
+      });
+      els.cfgVarChips.appendChild(btn);
+    }
+  }
+
+  function renderSingleSetupSteps() {
+    if (!els.cfgSetupStepsList) return;
+    const steps = state.setupSteps || [];
+    if (els.cfgSetupCount) {
+      els.cfgSetupCount.textContent = String(steps.length);
+    }
+    els.cfgSetupStepsList.replaceChildren();
+
+    steps.forEach((step, idx) => {
+      const card = document.createElement("div");
+      card.className = "setup-step-card";
+
+      const head = document.createElement("div");
+      head.className = "setup-step-head";
+
+      const enabledCb = document.createElement("input");
+      enabledCb.type = "checkbox";
+      enabledCb.checked = step.enabled !== false;
+      enabledCb.setAttribute("aria-label", `Enable setup step ${idx + 1}`);
+      enabledCb.addEventListener("change", () => {
+        step.enabled = enabledCb.checked;
+        markFormDirty(true);
+        renderSingleVarChips();
+        renderPipelineCards();
+      });
+
+      const nameIn = document.createElement("input");
+      nameIn.type = "text";
+      nameIn.className = "control-input";
+      nameIn.placeholder = "Setup Step Name";
+      nameIn.value = step.name || "";
+      nameIn.addEventListener("input", () => {
+        step.name = nameIn.value;
+        markFormDirty(true);
+        renderPipelineCards();
+      });
+
+      const phaseSel = document.createElement("select");
+      phaseSel.className = "control-input";
+      for (const [val, label] of [
+        ["run_setup", "Run Setup"],
+        ["vu_setup", "Per-VU"],
+      ]) {
+        const opt = document.createElement("option");
+        opt.value = val;
+        opt.textContent = label;
+        phaseSel.appendChild(opt);
+      }
+      phaseSel.value = step.phase === "vu_setup" ? "vu_setup" : "run_setup";
+      phaseSel.addEventListener("change", () => {
+        step.phase = phaseSel.value;
+        markFormDirty(true);
+        renderSingleVarChips();
+        renderPipelineCards();
+      });
+
+      const removeBtn = document.createElement("button");
+      removeBtn.type = "button";
+      removeBtn.className = "btn btn-secondary btn-sm";
+      removeBtn.textContent = "×";
+      removeBtn.setAttribute("aria-label", `Remove setup step ${idx + 1}`);
+      removeBtn.addEventListener("click", () => {
+        state.setupSteps.splice(idx, 1);
+        markFormDirty(true);
+        renderSingleSetupSteps();
+        renderSingleVarChips();
+        renderPipelineCards();
+      });
+
+      head.append(enabledCb, nameIn, phaseSel, removeBtn);
+
+      const targetRow = document.createElement("div");
+      targetRow.className = "setup-step-target-row";
+      const methodSel = document.createElement("select");
+      methodSel.className = "control-input";
+      for (const m of ["GET", "POST", "PUT", "PATCH", "DELETE"]) {
+        const opt = document.createElement("option");
+        opt.value = m;
+        opt.textContent = m;
+        methodSel.appendChild(opt);
+      }
+      methodSel.value = step.method || "POST";
+      methodSel.addEventListener("change", () => {
+        step.method = methodSel.value;
+        markFormDirty(true);
+        renderPipelineCards();
+      });
+
+      const urlIn = document.createElement("input");
+      urlIn.type = "text";
+      urlIn.className = "control-input mono";
+      urlIn.placeholder = "api.example.com/v1/projects";
+      urlIn.value = step.url || "";
+      urlIn.addEventListener("input", () => {
+        step.url = urlIn.value;
+        markFormDirty(true);
+        renderPipelineCards();
+      });
+      targetRow.append(methodSel, urlIn);
+
+      const bodyWrap = document.createElement("div");
+      bodyWrap.className = "field";
+      const bodyToggle = document.createElement("label");
+      bodyToggle.className = "check-toggle-label";
+      const bodyCb = document.createElement("input");
+      bodyCb.type = "checkbox";
+      bodyCb.checked = step.body_mode === "raw";
+      bodyToggle.append(bodyCb, document.createTextNode("JSON Body"));
+
+      const bodyArea = document.createElement("textarea");
+      bodyArea.rows = 2;
+      bodyArea.className = "control-input mono";
+      bodyArea.placeholder = '{"name":"bench-project"}';
+      bodyArea.value = step.body || "";
+      bodyArea.hidden = step.body_mode !== "raw";
+      bodyCb.addEventListener("change", () => {
+        step.body_mode = bodyCb.checked ? "raw" : "none";
+        bodyArea.hidden = !bodyCb.checked;
+        markFormDirty(true);
+      });
+      bodyArea.addEventListener("input", () => {
+        step.body = bodyArea.value;
+        markFormDirty(true);
+      });
+      bodyWrap.append(bodyToggle, bodyArea);
+
+      const exWrap = document.createElement("div");
+      exWrap.className = "inline-list-rows";
+      const exHeader = document.createElement("div");
+      exHeader.className = "field-header-row";
+      const exTitle = document.createElement("span");
+      exTitle.className = "hint";
+      exTitle.textContent = "Extracted Variables";
+      const addExBtn = document.createElement("button");
+      addExBtn.type = "button";
+      addExBtn.className = "btn btn-secondary btn-sm";
+      addExBtn.textContent = "+ Extract";
+      addExBtn.addEventListener("click", () => {
+        step.extractors.push({
+          name: "",
+          source: { type: "json_path", path: "$.id" },
+          required: true,
+          sensitive: false,
+          fallback: "",
+        });
+        markFormDirty(true);
+        renderSingleSetupSteps();
+        renderSingleVarChips();
+      });
+      exHeader.append(exTitle, addExBtn);
+      exWrap.appendChild(exHeader);
+
+      (step.extractors || []).forEach((ex, exIdx) => {
+        const exRow = document.createElement("div");
+        exRow.className = "setup-extractor-row";
+
+        const exName = document.createElement("input");
+        exName.type = "text";
+        exName.className = "control-input mono";
+        exName.placeholder = "project_id";
+        exName.value = ex.name || "";
+        exName.addEventListener("input", () => {
+          ex.name = exName.value;
+          markFormDirty(true);
+          renderSingleVarChips();
+          renderPipelineCards();
+        });
+
+        const exType = document.createElement("select");
+        exType.className = "control-input";
+        for (const [val, label] of [
+          ["json_path", "JSON Path"],
+          ["header", "Header"],
+          ["regex", "Regex"],
+          ["json_list", "JSON List"],
+        ]) {
+          const opt = document.createElement("option");
+          opt.value = val;
+          opt.textContent = label;
+          exType.appendChild(opt);
+        }
+        exType.value = ex.source?.type || "json_path";
+
+        const exExpr = document.createElement("input");
+        exExpr.type = "text";
+        exExpr.className = "control-input mono";
+        const syncExExpr = () => {
+          const t = exType.value;
+          if (t === "json_path") {
+            exExpr.placeholder = "$.id";
+            exExpr.value = ex.source?.path || "";
+          } else if (t === "header") {
+            exExpr.placeholder = "location";
+            exExpr.value = ex.source?.name || "";
+          } else if (t === "regex") {
+            exExpr.placeholder = "ord_([A-Za-z0-9]+)";
+            exExpr.value = ex.source?.pattern || "";
+          } else if (t === "json_list") {
+            exExpr.placeholder = "$.items[*].id";
+            exExpr.value = ex.source?.path || "";
+          }
+        };
+        exType.addEventListener("change", () => {
+          const t = exType.value;
+          if (t === "header") ex.source = { type: "header", name: "location" };
+          else if (t === "regex") ex.source = { type: "regex", target: { type: "body" }, pattern: "([A-Za-z0-9_-]+)", group: 1 };
+          else if (t === "json_list") ex.source = { type: "json_list", path: "$.items[*].id", select: { type: "by_vu_id" } };
+          else ex.source = { type: "json_path", path: "$.id" };
+          syncExExpr();
+          markFormDirty(true);
+        });
+        exExpr.addEventListener("input", () => {
+          const t = exType.value;
+          if (t === "header") ex.source = { type: "header", name: exExpr.value };
+          else if (t === "regex") {
+            ex.source = {
+              type: "regex",
+              target: ex.source?.target || { type: "body" },
+              pattern: exExpr.value,
+              group: ex.source?.group ?? 1,
+            };
+          } else if (t === "json_list") {
+            ex.source = {
+              type: "json_list",
+              path: exExpr.value,
+              select: ex.source?.select || { type: "by_vu_id" },
+            };
+          } else ex.source = { type: "json_path", path: exExpr.value };
+          markFormDirty(true);
+        });
+
+        const sensLbl = document.createElement("label");
+        sensLbl.className = "check-toggle-label";
+        const sensCb = document.createElement("input");
+        sensCb.type = "checkbox";
+        sensCb.checked = Boolean(ex.sensitive);
+        sensCb.addEventListener("change", () => {
+          ex.sensitive = sensCb.checked;
+          markFormDirty(true);
+        });
+        sensLbl.append(sensCb, document.createTextNode("Secret"));
+
+        const exDelBtn = document.createElement("button");
+        exDelBtn.type = "button";
+        exDelBtn.className = "btn btn-secondary btn-sm";
+        exDelBtn.textContent = "×";
+        exDelBtn.addEventListener("click", () => {
+          step.extractors.splice(exIdx, 1);
+          markFormDirty(true);
+          renderSingleSetupSteps();
+          renderSingleVarChips();
+        });
+
+        syncExExpr();
+        exRow.append(exName, exType, exExpr, sensLbl, exDelBtn);
+        exWrap.appendChild(exRow);
+      });
+
+      card.append(head, targetRow, bodyWrap, exWrap);
+      els.cfgSetupStepsList.appendChild(card);
+    });
+  }
+
+  function serializeStepPayload(st) {
+    return {
+      id: st.id,
+      name: st.name,
+      enabled: st.enabled !== false,
+      phase: st.phase || "iteration",
+      use_auth: st.use_auth !== false,
+      method: st.method || "GET",
+      url: st.url || "",
+      headers: (st.headers || [])
+        .filter((h) => h.name.trim().length > 0 || h.value.trim().length > 0)
+        .map((h) => ({
+          name: h.name,
+          value: h.value,
+          enabled: h.enabled !== false,
+        })),
+      body_mode: st.body_mode || "none",
+      body: st.body_mode === "raw" ? st.body || "" : null,
+      body_file: st.body_mode === "file" ? (st.body_file || "").trim() || null : null,
+      timeout: (st.timeout || "").trim() || null,
+      think_time: (st.think_time || "").trim() || null,
+      extractors: (st.extractors || [])
+        .filter((ex) => ex.name.trim().length > 0)
+        .map((ex) => ({
+          name: ex.name.trim(),
+          source: serializeExtractorSource(ex.source),
+          required: ex.required !== false,
+          sensitive: Boolean(ex.sensitive),
+          fallback: (ex.fallback || "").trim() || null,
+        })),
+      assertions: {
+        status: st.assertions?.status || { type: "any_2xx" },
+        json_checks: (st.assertions?.json_checks || [])
+          .filter((chk) => chk.path.trim().length > 0)
+          .map((chk) => {
+            const item = {
+              path: chk.path.trim(),
+              op: chk.op || "exists",
+            };
+            if (item.op === "equals") {
+              item.expected =
+                chk.expected_raw !== undefined
+                  ? parseExpectedJsonValue(chk.expected_raw)
+                  : chk.expected ?? null;
+            }
+            return item;
+          }),
+      },
+      on_failure: st.on_failure || "abort_iteration",
+    };
+  }
+
+  function serializeSetupStepsPayload() {
+    return (state.setupSteps || []).map((st) => ({
+      ...serializeStepPayload(st),
+      phase: st.phase === "vu_setup" ? "vu_setup" : "run_setup",
+    }));
+  }
+
   function updateRawBodyByteCount() {
     if (!els.bodyRawBytes || !els.cfgBodyRaw) return;
     const bytes = new TextEncoder().encode(els.cfgBodyRaw.value || "").length;
@@ -2073,49 +3196,8 @@
           value: v.value,
           sensitive: Boolean(v.sensitive),
         })),
-      steps: (sc.steps || []).map((st) => ({
-        id: st.id,
-        name: st.name,
-        enabled: st.enabled !== false,
-        method: st.method || "GET",
-        url: st.url || "",
-        headers: (st.headers || [])
-          .filter((h) => h.name.trim().length > 0 || h.value.trim().length > 0)
-          .map((h) => ({
-            name: h.name,
-            value: h.value,
-            enabled: h.enabled !== false,
-          })),
-        body_mode: st.body_mode || "none",
-        body: st.body_mode === "raw" ? st.body || "" : null,
-        body_file: st.body_mode === "file" ? (st.body_file || "").trim() || null : null,
-        timeout: (st.timeout || "").trim() || null,
-        think_time: (st.think_time || "").trim() || null,
-        extractors: (st.extractors || [])
-          .filter((ex) => ex.name.trim().length > 0)
-          .map((ex) => ({
-            name: ex.name.trim(),
-            source: ex.source,
-            required: ex.required !== false,
-            sensitive: Boolean(ex.sensitive),
-          })),
-        assertions: {
-          status: st.assertions?.status || { type: "any_2xx" },
-          json_checks: (st.assertions?.json_checks || [])
-            .filter((chk) => chk.path.trim().length > 0)
-            .map((chk) => {
-              const item = {
-                path: chk.path.trim(),
-                op: chk.op || "exists",
-              };
-              if (item.op === "equals") {
-                item.expected = chk.expected_raw !== undefined ? parseExpectedJsonValue(chk.expected_raw) : chk.expected ?? null;
-              }
-              return item;
-            }),
-        },
-        on_failure: st.on_failure || "abort_iteration",
-      })),
+      setup_steps: serializeSetupStepsPayload(),
+      steps: (sc.steps || []).map((st) => serializeStepPayload(st)),
     };
   }
 
@@ -2127,6 +3209,7 @@
     const duration = els.cfgDuration.value.trim();
     const rampUp = els.cfgRampUp.value.trim();
     const timeout = els.cfgTimeout.value.trim();
+    const authPayload = serializeAuthConfig();
 
     if (state.configMode === "sequence") {
       return {
@@ -2144,6 +3227,8 @@
         output_json: outJson,
         output_csv: outCsv,
         output_pdf: outPdf,
+        auth: authPayload,
+        setup_steps: [],
         scenario: serializeScenarioPayload(),
       };
     }
@@ -2171,6 +3256,8 @@
       output_json: outJson,
       output_csv: outCsv,
       output_pdf: outPdf,
+      auth: authPayload,
+      setup_steps: serializeSetupStepsPayload(),
       scenario: null,
     };
   }
@@ -2206,12 +3293,30 @@
     setBodyMode(c.body_mode || "none", false);
     updateRawBodyByteCount();
 
+    state.auth = normalizeAuthConfig(c.auth || c.scenario?.auth || null);
+    state.authTestResult = null;
+    if (els.cfgAuthDetails && state.auth.enabled) {
+      els.cfgAuthDetails.open = true;
+    }
+    if (els.studioAuthDetails && state.auth.enabled) {
+      els.studioAuthDetails.open = true;
+    }
+    syncAuthPanels();
+
     if (isSeq) {
-      hydrateScenarioIntoState(c.scenario || null);
+      hydrateScenarioIntoState(c.scenario || null, c.setup_steps || null, c.auth || null);
       setConfigMode("sequence");
     } else {
+      state.setupSteps = Array.isArray(c.setup_steps)
+        ? c.setup_steps.map((st, idx) => normalizeStepRecord(st, idx, "run_setup"))
+        : [];
+      if (els.cfgSetupDetails && state.setupSteps.length > 0) {
+        els.cfgSetupDetails.open = true;
+      }
       setConfigMode("single");
     }
+    renderSingleSetupSteps();
+    renderSingleVarChips();
     syncStudioWorkloadInputs();
     updateOsWarningBanner();
 
@@ -3379,10 +4484,29 @@
   function initInteractiveControls() {
     if (els.cfgUrl) {
       els.cfgUrl.placeholder = EXAMPLE_URL_PLACEHOLDER;
+      els.cfgUrl.addEventListener("focus", () => {
+        lastFocusedSingleInput = els.cfgUrl;
+      });
     }
 
     FormValidationController.init(els.configForm);
     initBodyTabs();
+    AUTH_PANEL_PREFIXES.forEach((prefix) => bindAuthPanel(prefix));
+    syncAuthPanels();
+    renderSingleSetupSteps();
+    renderSingleVarChips();
+
+    if (els.cfgAddSetupStepBtn) {
+      els.cfgAddSetupStepBtn.addEventListener("click", () => {
+        const next = createDefaultStep(state.setupSteps.length, "run_setup");
+        state.setupSteps.push(next);
+        if (els.cfgSetupDetails) els.cfgSetupDetails.open = true;
+        markFormDirty(true);
+        renderSingleSetupSteps();
+        renderSingleVarChips();
+        renderPipelineCards();
+      });
+    }
 
     if (els.toggleSidebarBtn && els.workspaceLayout) {
       els.toggleSidebarBtn.addEventListener("click", () => {
@@ -3405,6 +4529,9 @@
     }
 
     if (els.cfgBodyRaw) {
+      els.cfgBodyRaw.addEventListener("focus", () => {
+        lastFocusedSingleInput = els.cfgBodyRaw;
+      });
       els.cfgBodyRaw.addEventListener("input", updateRawBodyByteCount);
     }
 
@@ -4641,14 +5768,17 @@
     return typeof val === "string" ? val : JSON.stringify(val);
   }
 
-  function createDefaultStep(index) {
+  function createDefaultStep(index, phase = "iteration") {
     const seq = Date.now().toString(36).slice(-4) + Math.random().toString(36).slice(2, 5);
+    const isSetup = phase === "run_setup" || phase === "vu_setup";
     return {
-      id: `step_${index + 1}_${seq}`,
-      name: `Step ${index + 1}`,
+      id: `${isSetup ? "setup" : "step"}_${index + 1}_${seq}`,
+      name: isSetup ? `Setup ${index + 1}` : `Step ${index + 1}`,
       enabled: true,
-      method: "GET",
-      url: index === 0 ? "/v1/auth/login" : "/v1/resource",
+      phase,
+      use_auth: true,
+      method: isSetup ? "POST" : "GET",
+      url: isSetup ? "/v1/projects" : index === 0 ? "/v1/resource" : "/v1/orders",
       headers: [],
       body_mode: "none",
       body: "",
@@ -4664,50 +5794,89 @@
     };
   }
 
-  function hydrateScenarioIntoState(rawScenario) {
+  function normalizeStepRecord(st, idx, defaultPhase = "iteration") {
+    const rawPhase = st.phase || defaultPhase;
+    const phase =
+      rawPhase === "run_setup" || rawPhase === "vu_setup" ? rawPhase : "iteration";
+    return {
+      id: st.id || `${phase === "iteration" ? "step" : "setup"}_${idx + 1}`,
+      name: st.name || `${phase === "iteration" ? "Step" : "Setup"} ${idx + 1}`,
+      enabled: st.enabled !== false,
+      phase,
+      use_auth: st.use_auth !== false,
+      method: String(st.method || "GET").toUpperCase(),
+      url: st.url || "",
+      headers: Array.isArray(st.headers)
+        ? st.headers.map((h) => ({
+            name: h.name || "",
+            value: h.value || "",
+            enabled: h.enabled !== false,
+            _revealed: false,
+          }))
+        : [],
+      body_mode: st.body_mode || "none",
+      body: st.body || "",
+      body_file: st.body_file || "",
+      timeout: st.timeout || "",
+      think_time: st.think_time || "",
+      extractors: Array.isArray(st.extractors)
+        ? st.extractors.map((ex) => ({
+            name: ex.name || "",
+            source: normalizeExtractorSource(ex.source),
+            required: ex.required !== false,
+            sensitive: Boolean(ex.sensitive),
+            fallback: ex.fallback || "",
+          }))
+        : [],
+      assertions: {
+        status: normalizeStatusExpectation(st.assertions?.status),
+        json_checks: Array.isArray(st.assertions?.json_checks)
+          ? st.assertions.json_checks.map((chk) => ({
+              path: chk.path || "",
+              op: chk.op || "exists",
+              expected: chk.expected ?? null,
+              expected_raw: formatExpectedJsonValue(chk.expected),
+            }))
+          : [],
+      },
+      on_failure: st.on_failure || "abort_iteration",
+    };
+  }
+
+  function hydrateScenarioIntoState(rawScenario, rawTopSetupSteps = null, rawTopAuth = null) {
     const sc = rawScenario || {};
-    const steps = Array.isArray(sc.steps)
-      ? sc.steps.map((st, idx) => ({
-          id: st.id || `step_${idx + 1}`,
-          name: st.name || `Step ${idx + 1}`,
-          enabled: st.enabled !== false,
-          method: String(st.method || "GET").toUpperCase(),
-          url: st.url || "",
-          headers: Array.isArray(st.headers)
-            ? st.headers.map((h) => ({
-                name: h.name || "",
-                value: h.value || "",
-                enabled: h.enabled !== false,
-                _revealed: false,
-              }))
-            : [],
-          body_mode: st.body_mode || "none",
-          body: st.body || "",
-          body_file: st.body_file || "",
-          timeout: st.timeout || "",
-          think_time: st.think_time || "",
-          extractors: Array.isArray(st.extractors)
-            ? st.extractors.map((ex) => ({
-                name: ex.name || "",
-                source: normalizeExtractorSource(ex.source),
-                required: ex.required !== false,
-                sensitive: Boolean(ex.sensitive),
-              }))
-            : [],
-          assertions: {
-            status: normalizeStatusExpectation(st.assertions?.status),
-            json_checks: Array.isArray(st.assertions?.json_checks)
-              ? st.assertions.json_checks.map((chk) => ({
-                  path: chk.path || "",
-                  op: chk.op || "exists",
-                  expected: chk.expected ?? null,
-                  expected_raw: formatExpectedJsonValue(chk.expected),
-                }))
-              : [],
-          },
-          on_failure: st.on_failure || "abort_iteration",
-        }))
-      : [createDefaultStep(0)];
+    if (rawTopAuth || sc.auth) {
+      state.auth = normalizeAuthConfig(rawTopAuth || sc.auth);
+      syncAuthPanels();
+    }
+
+    const setupList = [];
+    const iterList = [];
+
+    if (Array.isArray(rawTopSetupSteps)) {
+      rawTopSetupSteps.forEach((st, idx) => {
+        setupList.push(normalizeStepRecord(st, idx, "run_setup"));
+      });
+    }
+    if (Array.isArray(sc.setup_steps)) {
+      sc.setup_steps.forEach((st, idx) => {
+        setupList.push(normalizeStepRecord(st, setupList.length + idx, "run_setup"));
+      });
+    }
+
+    if (Array.isArray(sc.steps)) {
+      sc.steps.forEach((st, idx) => {
+        const normalized = normalizeStepRecord(st, idx, "iteration");
+        if (normalized.phase === "run_setup" || normalized.phase === "vu_setup") {
+          setupList.push(normalized);
+        } else {
+          iterList.push(normalized);
+        }
+      });
+    }
+
+    const steps = iterList.length > 0 ? iterList : [createDefaultStep(0, "iteration")];
+    state.setupSteps = setupList;
 
     state.scenario = {
       schema_version: 1,
@@ -4732,8 +5901,8 @@
       steps,
     };
 
-    if (!steps.some((s) => s.id === state.selectedStepId)) {
-      state.selectedStepId = steps[0]?.id || null;
+    if (!getAllStepsOrdered().some((s) => s.id === state.selectedStepId)) {
+      state.selectedStepId = steps[0]?.id || setupList[0]?.id || null;
     }
     state.studioReview = null;
     state.dryRunReport = null;
@@ -4746,6 +5915,21 @@
     if (src.type === "json_path") return { type: "json_path", path: src.path || "" };
     if (src.type === "header") return { type: "header", name: src.name || "" };
     if (src.type === "cookie") return { type: "cookie", name: src.name || "" };
+    if (src.type === "regex") {
+      return {
+        type: "regex",
+        target: normalizeRegexTarget(src.target),
+        pattern: src.pattern || "",
+        group: Number.isInteger(src.group) && src.group >= 0 ? src.group : 1,
+      };
+    }
+    if (src.type === "json_list") {
+      return {
+        type: "json_list",
+        path: src.path || "$.items[*].id",
+        select: normalizeListSelection(src.select),
+      };
+    }
     return { type: "status_code" };
   }
 
@@ -4877,6 +6061,8 @@
       id: "step_1_request",
       name: "Step 1",
       enabled: true,
+      phase: "iteration",
+      use_auth: true,
       method: els.cfgMethod?.value || "GET",
       url: stepUrl,
       headers: state.headers.map((h) => ({ ...h })),
@@ -4890,14 +6076,18 @@
       on_failure: "abort_iteration",
     };
 
-    hydrateScenarioIntoState({
-      schema_version: 1,
-      name: "API Sequence",
-      base_url: baseUrl,
-      default_headers: [],
-      initial_variables: [],
-      steps: [step1],
-    });
+    hydrateScenarioIntoState(
+      {
+        schema_version: 1,
+        name: "API Sequence",
+        base_url: baseUrl,
+        default_headers: [],
+        initial_variables: [],
+        steps: [step1],
+      },
+      state.setupSteps.slice(),
+      state.auth
+    );
     setConfigMode("sequence");
     setWorkspaceView("studio");
     markFormDirty(true);
@@ -4933,12 +6123,14 @@
     }
     if (els.sidebarStepChain) {
       els.sidebarStepChain.replaceChildren();
-      steps.forEach((step, idx) => {
+      getAllStepsOrdered().forEach((step, idx) => {
         const li = document.createElement("li");
         li.className = `sidebar-step-pill${step.enabled === false ? " is-disabled" : ""}`;
         const m = document.createElement("span");
         m.className = "mono";
-        m.textContent = `${idx + 1}. ${step.method}`;
+        const pPrefix =
+          step.phase === "run_setup" ? "R·" : step.phase === "vu_setup" ? "V·" : "";
+        m.textContent = `${pPrefix}${idx + 1}. ${step.method}`;
         const n = document.createElement("span");
         n.textContent = step.name || `Step ${idx + 1}`;
         li.append(m, n);
@@ -4947,9 +6139,44 @@
     }
   }
 
+  function getOrderedSetupSteps() {
+    const setup = state.setupSteps || [];
+    return [
+      ...setup.filter((s) => s.phase !== "vu_setup"),
+      ...setup.filter((s) => s.phase === "vu_setup"),
+    ];
+  }
+
+  function getAllStepsOrdered() {
+    return [...getOrderedSetupSteps(), ...(state.scenario.steps || [])];
+  }
+
+  function findStepContainer(stepId) {
+    if ((state.setupSteps || []).some((s) => s.id === stepId)) return state.setupSteps;
+    if ((state.scenario.steps || []).some((s) => s.id === stepId)) return state.scenario.steps;
+    return null;
+  }
+
+  function phaseDisplayMeta(phase) {
+    switch (String(phase || "iteration").toLowerCase()) {
+      case "auth":
+        return { label: "AUTH", className: "phase-auth" };
+      case "run_setup":
+        return { label: "RUN SETUP", className: "phase-run-setup" };
+      case "vu_setup":
+        return { label: "VU SETUP", className: "phase-vu-setup" };
+      default:
+        return { label: "ITERATION", className: "phase-iteration" };
+    }
+  }
+
   function computeLocalStepDataflow() {
-    const steps = state.scenario.steps || [];
+    const orderedSteps = getAllStepsOrdered();
     const available = new Set(["__vu_id", "__iteration", "__timestamp_ms"]);
+    if (state.auth?.enabled) {
+      const authVar = (state.auth.variable_name || "access_token").trim();
+      if (authVar) available.add(authVar);
+    }
     for (const v of state.scenario.initial_variables || []) {
       const n = (v.name || "").trim();
       if (n) available.add(n);
@@ -4970,7 +6197,7 @@
     };
 
     const flowById = new Map();
-    for (const step of steps) {
+    for (const step of orderedSteps) {
       const inSet = new Set();
       for (const v of extractRefs(step.url)) inSet.add(v);
       for (const h of state.scenario.default_headers || []) {
@@ -5045,6 +6272,18 @@
 
     if (badgesEl) {
       badgesEl.replaceChildren();
+      const phaseMeta = phaseDisplayMeta(step.phase || "iteration");
+      const phasePill = document.createElement("span");
+      phasePill.className = `phase-badge ${phaseMeta.className}`;
+      phasePill.textContent = phaseMeta.label;
+      badgesEl.appendChild(phasePill);
+
+      const authPill = document.createElement("span");
+      const usesAuth = step.use_auth !== false;
+      authPill.className = `flow-pill ${usesAuth ? "flow-pill-auth" : "flow-pill-no-auth"}`;
+      authPill.textContent = usesAuth ? "Auth" : "No Auth";
+      badgesEl.appendChild(authPill);
+
       const policyPill = document.createElement("span");
       policyPill.className = "flow-pill";
       policyPill.textContent = step.on_failure === "continue" ? "continue" : "abort";
@@ -5105,11 +6344,13 @@
     enableCb.className = "pipeline-enable-cb";
     enableCb.addEventListener("click", (e) => e.stopPropagation());
     enableCb.addEventListener("change", () => {
-      const target = state.scenario.steps.find((s) => s.id === li.dataset.stepId);
+      const list = findStepContainer(li.dataset.stepId);
+      const target = list?.find((s) => s.id === li.dataset.stepId);
       if (!target) return;
       target.enabled = enableCb.checked;
       markFormDirty(true);
       renderPipelineCards();
+      renderSingleSetupSteps();
       renderStepEditor();
       renderSidebarSequenceSummary();
     });
@@ -5135,8 +6376,10 @@
     upBtn.setAttribute("aria-label", "Move step up");
     upBtn.addEventListener("click", (e) => {
       e.stopPropagation();
-      const curIdx = state.scenario.steps.findIndex((s) => s.id === li.dataset.stepId);
-      if (curIdx > 0) moveStep(curIdx, -1, upBtn);
+      const list = findStepContainer(li.dataset.stepId);
+      if (!list) return;
+      const curIdx = list.findIndex((s) => s.id === li.dataset.stepId);
+      if (curIdx > 0) moveStepInList(list, li.parentElement, curIdx, -1, upBtn);
     });
 
     const downBtn = document.createElement("button");
@@ -5148,8 +6391,10 @@
     downBtn.setAttribute("aria-label", "Move step down");
     downBtn.addEventListener("click", (e) => {
       e.stopPropagation();
-      const curIdx = state.scenario.steps.findIndex((s) => s.id === li.dataset.stepId);
-      if (curIdx >= 0 && curIdx + 1 < state.scenario.steps.length) moveStep(curIdx, 1, downBtn);
+      const list = findStepContainer(li.dataset.stepId);
+      if (!list) return;
+      const curIdx = list.findIndex((s) => s.id === li.dataset.stepId);
+      if (curIdx >= 0 && curIdx + 1 < list.length) moveStepInList(list, li.parentElement, curIdx, 1, downBtn);
     });
     moveGroup.append(upBtn, downBtn);
 
@@ -5163,16 +6408,19 @@
     dupBtn.title = "Duplicate step";
     dupBtn.addEventListener("click", (e) => {
       e.stopPropagation();
-      const curIdx = state.scenario.steps.findIndex((s) => s.id === li.dataset.stepId);
+      const list = findStepContainer(li.dataset.stepId);
+      if (!list) return;
+      const curIdx = list.findIndex((s) => s.id === li.dataset.stepId);
       if (curIdx < 0) return;
-      const orig = state.scenario.steps[curIdx];
+      const orig = list[curIdx];
       const copy = JSON.parse(JSON.stringify(orig));
       copy.id = `step_${Date.now().toString(36).slice(-4)}_${Math.random().toString(36).slice(2, 5)}`;
       copy.name = `${orig.name} (Copy)`;
-      state.scenario.steps.splice(curIdx + 1, 0, copy);
+      list.splice(curIdx + 1, 0, copy);
       state.selectedStepId = copy.id;
       markFormDirty(true);
       renderStudioAll();
+      renderSingleSetupSteps();
       renderSidebarSequenceSummary();
     });
 
@@ -5184,15 +6432,18 @@
     delBtn.setAttribute("aria-label", "Remove step");
     delBtn.addEventListener("click", (e) => {
       e.stopPropagation();
-      const curIdx = state.scenario.steps.findIndex((s) => s.id === li.dataset.stepId);
+      const list = findStepContainer(li.dataset.stepId);
+      if (!list) return;
+      const curIdx = list.findIndex((s) => s.id === li.dataset.stepId);
       if (curIdx < 0) return;
-      state.scenario.steps.splice(curIdx, 1);
+      list.splice(curIdx, 1);
       if (state.selectedStepId === li.dataset.stepId) {
-        const fallback = state.scenario.steps[Math.min(curIdx, state.scenario.steps.length - 1)];
-        state.selectedStepId = fallback ? fallback.id : null;
+        const ordered = getAllStepsOrdered();
+        state.selectedStepId = ordered[0]?.id || null;
       }
       markFormDirty(true);
       renderStudioAll();
+      renderSingleSetupSteps();
       renderSidebarSequenceSummary();
     });
     actGroup.append(dupBtn, delBtn);
@@ -5221,25 +6472,25 @@
     return li;
   }
 
-  function moveStep(idx, delta, triggerBtn) {
+  function moveStepInList(list, listEl, idx, delta, triggerBtn) {
     const nextIdx = idx + delta;
-    const steps = state.scenario.steps;
-    if (nextIdx < 0 || nextIdx >= steps.length) return;
-    const [moved] = steps.splice(idx, 1);
-    steps.splice(nextIdx, 0, moved);
+    if (!Array.isArray(list) || nextIdx < 0 || nextIdx >= list.length) return;
+    const [moved] = list.splice(idx, 1);
+    list.splice(nextIdx, 0, moved);
 
     const existingById = new Map();
-    if (els.stepPipelineList) {
-      for (const child of Array.from(els.stepPipelineList.children)) {
+    if (listEl) {
+      for (const child of Array.from(listEl.children)) {
         if (child.dataset.stepId) existingById.set(child.dataset.stepId, child);
       }
-      const orderedNodes = steps.map((s) => existingById.get(s.id)).filter(Boolean);
-      if (orderedNodes.length === steps.length) {
-        reorderDomNodes(els.stepPipelineList, orderedNodes);
+      const orderedNodes = list.map((s) => existingById.get(s.id)).filter(Boolean);
+      if (orderedNodes.length === list.length) {
+        reorderDomNodes(listEl, orderedNodes);
       }
     }
 
     renderPipelineCards();
+    renderSingleSetupSteps();
     renderStepEditor();
     renderSidebarSequenceSummary();
     markFormDirty(true);
@@ -5247,25 +6498,14 @@
       triggerBtn.focus({ preventScroll: true });
     }
     if (els.formLiveAnnouncer) {
-      els.formLiveAnnouncer.textContent = `Moved step ${moved.name || moved.id} to position ${nextIdx + 1} of ${steps.length}.`;
+      els.formLiveAnnouncer.textContent = `Moved step ${moved.name || moved.id} to position ${nextIdx + 1} of ${list.length}.`;
     }
   }
 
-  function renderPipelineCards() {
-    if (!els.stepPipelineList) return;
-    const steps = state.scenario.steps || [];
-    const flowMap = computeLocalStepDataflow();
-    const enabledCount = steps.filter((s) => s.enabled !== false).length;
-    if (els.studioPipelineCount) {
-      els.studioPipelineCount.textContent = `${enabledCount}/${steps.length} enabled`;
-    }
-    if (els.navStepCount) {
-      els.navStepCount.textContent = String(enabledCount);
-      els.navStepCount.hidden = state.configMode !== "sequence";
-    }
-
+  function renderPipelineListInto(listEl, steps, flowMap) {
+    if (!listEl) return;
     const existingMap = new Map();
-    for (const child of Array.from(els.stepPipelineList.children)) {
+    for (const child of Array.from(listEl.children)) {
       existingMap.set(child.dataset.stepId, child);
     }
 
@@ -5280,7 +6520,7 @@
     const orderedNodes = steps.map((step) => existingMap.get(step.id) || createPipelineItemNode(step));
     orderedNodes.forEach((node, idx) => {
       if (!node.parentElement) {
-        els.stepPipelineList.appendChild(node);
+        listEl.appendChild(node);
       }
       const step = steps[idx];
       const flow = flowMap.get(step.id) || { consumes: [], produces: [], unresolved: [] };
@@ -5288,8 +6528,30 @@
     });
   }
 
+  function renderPipelineCards() {
+    const flowMap = computeLocalStepDataflow();
+    const setupSteps = state.setupSteps || [];
+    const iterSteps = state.scenario.steps || [];
+
+    if (els.studioSetupPipelineCount) {
+      const enabledSetup = setupSteps.filter((s) => s.enabled !== false).length;
+      els.studioSetupPipelineCount.textContent = `${enabledSetup}/${setupSteps.length} setup`;
+    }
+    renderPipelineListInto(els.studioSetupPipelineList, setupSteps, flowMap);
+
+    const enabledIter = iterSteps.filter((s) => s.enabled !== false).length;
+    if (els.studioPipelineCount) {
+      els.studioPipelineCount.textContent = `${enabledIter}/${iterSteps.length} enabled`;
+    }
+    if (els.navStepCount) {
+      els.navStepCount.textContent = String(enabledIter);
+      els.navStepCount.hidden = state.configMode !== "sequence";
+    }
+    renderPipelineListInto(els.stepPipelineList, iterSteps, flowMap);
+  }
+
   function getSelectedStep() {
-    return (state.scenario.steps || []).find((s) => s.id === state.selectedStepId) || null;
+    return getAllStepsOrdered().find((s) => s.id === state.selectedStepId) || null;
   }
 
   function insertTextAtCursor(el, text) {
@@ -5316,7 +6578,8 @@
     els.stepVarChips.appendChild(label);
 
     const step = getSelectedStep();
-    const stepIdx = step ? state.scenario.steps.indexOf(step) : -1;
+    const orderedSteps = getAllStepsOrdered();
+    const stepIdx = step ? orderedSteps.indexOf(step) : -1;
     const available = [];
     const seen = new Set();
     const addVar = (name, sourceTag) => {
@@ -5326,14 +6589,17 @@
       available.push({ name: trimmed, sourceTag });
     };
 
+    if (state.auth?.enabled) {
+      addVar(state.auth.variable_name || "access_token", "auth");
+    }
     for (const v of state.scenario.initial_variables || []) {
       addVar(v.name, "init");
     }
     for (let i = 0; i < stepIdx; i += 1) {
-      const prev = state.scenario.steps[i];
+      const prev = orderedSteps[i];
       if (prev.enabled === false) continue;
       for (const ex of prev.extractors || []) {
-        addVar(ex.name, `#${i + 1}`);
+        addVar(ex.name, prev.phase === "run_setup" ? "run_setup" : prev.phase === "vu_setup" ? "vu_setup" : `#${i + 1}`);
       }
     }
     addVar("__vu_id", "built-in");
@@ -5627,12 +6893,48 @@
     els.stepBodyRawBytes.textContent = formatBytes(bytes);
   }
 
+  function useExtractorInNextStep(currentStep, extractor) {
+    const varName = (extractor?.name || "").trim();
+    if (!varName) {
+      showBanner("Enter a variable name before wiring it to the next step.", true);
+      return;
+    }
+    const ordered = getAllStepsOrdered();
+    const curIdx = ordered.indexOf(currentStep);
+    let nextStep = null;
+    for (let i = curIdx + 1; i < ordered.length; i += 1) {
+      if (ordered[i].enabled !== false) {
+        nextStep = ordered[i];
+        break;
+      }
+    }
+    if (!nextStep) {
+      nextStep = createDefaultStep(state.scenario.steps.length, "iteration");
+      state.scenario.steps.push(nextStep);
+    }
+    const placeholder = `{{${varName}}}`;
+    if (!String(nextStep.url || "").includes(placeholder)) {
+      const base = String(nextStep.url || "").trim();
+      nextStep.url = base ? `${base.replace(/\/+$/, "")}/${placeholder}` : `/${placeholder}`;
+    }
+    state.selectedStepId = nextStep.id;
+    markFormDirty(true);
+    renderStudioAll();
+    setStudioTab("edit");
+    setStepSubTab("req");
+    els.stepUrlInput?.focus();
+    announceStatus(`Inserted ${placeholder} into ${nextStep.name || nextStep.id}.`);
+  }
+
   function renderStepExtractors(step) {
     if (!els.stepExtractorsList) return;
     els.stepExtractorsList.replaceChildren();
     step.extractors.forEach((ex, idx) => {
+      const card = document.createElement("div");
+      card.className = "extractor-card";
+
       const row = document.createElement("div");
-      row.className = "studio-repeat-row extractor-row";
+      row.className = "extractor-main-row";
 
       const nameIn = document.createElement("input");
       nameIn.type = "text";
@@ -5647,6 +6949,8 @@
         ["header", "Resp Header"],
         ["cookie", "Set-Cookie"],
         ["status_code", "Status Code"],
+        ["regex", "Regex Capture"],
+        ["json_list", "JSON List / Array"],
       ]) {
         const opt = document.createElement("option");
         opt.value = val;
@@ -5658,21 +6962,133 @@
       const keyIn = document.createElement("input");
       keyIn.type = "text";
       keyIn.className = "control-input mono";
-      const syncSourceInput = () => {
+
+      const extraGrid = document.createElement("div");
+      extraGrid.className = "extractor-extra-grid";
+
+      const syncSourceInputs = () => {
         const t = typeSel.value;
         keyIn.hidden = t === "status_code";
         keyIn.placeholder =
           t === "json_path"
-            ? "$.data.access_token"
+            ? "$.data.id"
             : t === "header"
               ? "location"
-              : "session_id";
+              : t === "cookie"
+                ? "session_id"
+                : t === "regex"
+                  ? "ord_([A-Za-z0-9]+)"
+                  : "$.data.items[*].id";
         keyIn.value =
-          t === "json_path"
+          t === "json_path" || t === "json_list"
             ? ex.source?.path || ""
             : t === "header" || t === "cookie"
               ? ex.source?.name || ""
-              : "";
+              : t === "regex"
+                ? ex.source?.pattern || ""
+                : "";
+
+        extraGrid.replaceChildren();
+        if (t === "regex") {
+          const targetSel = document.createElement("select");
+          targetSel.className = "control-input";
+          for (const [tv, tl] of [
+            ["body", "Target: Body"],
+            ["header", "Target: Header"],
+            ["json_path", "Target: JSON Path"],
+          ]) {
+            const opt = document.createElement("option");
+            opt.value = tv;
+            opt.textContent = tl;
+            targetSel.appendChild(opt);
+          }
+          const rt = ex.source?.target?.type || "body";
+          targetSel.value = rt;
+
+          const targetKeyIn = document.createElement("input");
+          targetKeyIn.type = "text";
+          targetKeyIn.className = "control-input mono";
+          targetKeyIn.hidden = rt === "body";
+          targetKeyIn.placeholder = rt === "header" ? "location" : "$.links.self";
+          targetKeyIn.value = rt === "header" ? ex.source?.target?.name || "" : ex.source?.target?.path || "";
+
+          const groupIn = document.createElement("input");
+          groupIn.type = "number";
+          groupIn.min = "0";
+          groupIn.step = "1";
+          groupIn.className = "control-input mono";
+          groupIn.title = "Capture group index";
+          groupIn.value = String(ex.source?.group ?? 1);
+
+          targetSel.addEventListener("change", () => {
+            const nrt = targetSel.value;
+            if (nrt === "header") ex.source.target = { type: "header", name: "location" };
+            else if (nrt === "json_path") ex.source.target = { type: "json_path", path: "$.data" };
+            else ex.source.target = { type: "body" };
+            markFormDirty(true);
+            syncSourceInputs();
+          });
+          targetKeyIn.addEventListener("input", () => {
+            if (ex.source.target?.type === "header") ex.source.target.name = targetKeyIn.value;
+            else if (ex.source.target?.type === "json_path") ex.source.target.path = targetKeyIn.value;
+            markFormDirty(true);
+          });
+          groupIn.addEventListener("input", () => {
+            ex.source.group = Math.max(0, Number(groupIn.value || 1));
+            markFormDirty(true);
+          });
+          extraGrid.append(targetSel, targetKeyIn, groupIn);
+        } else if (t === "json_list") {
+          const selMode = document.createElement("select");
+          selMode.className = "control-input";
+          for (const [sv, sl] of [
+            ["first", "Select: First"],
+            ["index", "Select: Index"],
+            ["by_vu_id", "Select: By VU ID"],
+            ["round_robin", "Select: Round Robin"],
+            ["random", "Select: Random"],
+          ]) {
+            const opt = document.createElement("option");
+            opt.value = sv;
+            opt.textContent = sl;
+            selMode.appendChild(opt);
+          }
+          const curSelType = ex.source?.select?.type || "first";
+          selMode.value = curSelType;
+
+          const idxIn = document.createElement("input");
+          idxIn.type = "number";
+          idxIn.min = "0";
+          idxIn.step = "1";
+          idxIn.className = "control-input mono";
+          idxIn.placeholder = "0";
+          idxIn.hidden = curSelType !== "index";
+          idxIn.value = String(ex.source?.select?.index ?? 0);
+
+          selMode.addEventListener("change", () => {
+            const nv = selMode.value;
+            if (nv === "index") ex.source.select = { type: "index", index: Number(idxIn.value || 0) };
+            else ex.source.select = { type: nv };
+            idxIn.hidden = nv !== "index";
+            markFormDirty(true);
+          });
+          idxIn.addEventListener("input", () => {
+            ex.source.select = { type: "index", index: Math.max(0, Number(idxIn.value || 0)) };
+            markFormDirty(true);
+          });
+          extraGrid.append(selMode, idxIn);
+        }
+
+        const fallbackIn = document.createElement("input");
+        fallbackIn.type = "text";
+        fallbackIn.className = "control-input mono";
+        fallbackIn.placeholder = "Fallback value (optional)";
+        fallbackIn.value = ex.fallback || "";
+        fallbackIn.addEventListener("input", () => {
+          ex.fallback = fallbackIn.value;
+          markFormDirty(true);
+        });
+        extraGrid.appendChild(fallbackIn);
       };
 
       const reqLbl = document.createElement("label");
@@ -5697,6 +7113,7 @@
         }
         markFormDirty(true);
         renderPipelineCards();
+        renderVarChips();
       });
 
       typeSel.addEventListener("change", () => {
@@ -5704,8 +7121,12 @@
         if (t === "json_path") ex.source = { type: "json_path", path: "$.data" };
         else if (t === "header") ex.source = { type: "header", name: "location" };
         else if (t === "cookie") ex.source = { type: "cookie", name: "session_id" };
-        else ex.source = { type: "status_code" };
-        syncSourceInput();
+        else if (t === "regex") {
+          ex.source = { type: "regex", target: { type: "body" }, pattern: "([A-Za-z0-9_-]+)", group: 1 };
+        } else if (t === "json_list") {
+          ex.source = { type: "json_list", path: "$.data.items[*].id", select: { type: "by_vu_id" } };
+        } else ex.source = { type: "status_code" };
+        syncSourceInputs();
         markFormDirty(true);
       });
 
@@ -5714,6 +7135,8 @@
         if (t === "json_path") ex.source = { type: "json_path", path: keyIn.value };
         else if (t === "header") ex.source = { type: "header", name: keyIn.value };
         else if (t === "cookie") ex.source = { type: "cookie", name: keyIn.value };
+        else if (t === "regex") ex.source.pattern = keyIn.value;
+        else if (t === "json_list") ex.source.path = keyIn.value;
         markFormDirty(true);
       });
 
@@ -5730,16 +7153,32 @@
       delBtn.type = "button";
       delBtn.className = "btn btn-secondary btn-sm";
       delBtn.textContent = "×";
+      delBtn.setAttribute("aria-label", `Remove extractor ${idx + 1}`);
       delBtn.addEventListener("click", () => {
         step.extractors.splice(idx, 1);
         markFormDirty(true);
         renderStepExtractors(step);
         renderPipelineCards();
+        renderVarChips();
       });
 
-      syncSourceInput();
+      const subRow = document.createElement("div");
+      subRow.className = "extractor-sub-row";
+
+      const actionsRow = document.createElement("div");
+      actionsRow.className = "extractor-actions-row";
+      const nextBtn = document.createElement("button");
+      nextBtn.type = "button";
+      nextBtn.className = "btn btn-secondary btn-sm use-next-step-btn";
+      nextBtn.textContent = "Use in Next Step →";
+      nextBtn.addEventListener("click", () => useExtractorInNextStep(step, ex));
+      actionsRow.appendChild(nextBtn);
+
+      syncSourceInputs();
       row.append(nameIn, typeSel, keyIn, reqLbl, sensLbl, delBtn);
-      els.stepExtractorsList.appendChild(row);
+      subRow.append(extraGrid, actionsRow);
+      card.append(row, subRow);
+      els.stepExtractorsList.appendChild(card);
     });
   }
 
@@ -5831,6 +7270,8 @@
 
     if (els.stepNameInput) els.stepNameInput.value = step.name || "";
     if (els.stepMethodSelect) els.stepMethodSelect.value = step.method || "GET";
+    if (els.stepPhaseSelect) els.stepPhaseSelect.value = step.phase || "iteration";
+    if (els.stepUseAuthCheckbox) els.stepUseAuthCheckbox.checked = step.use_auth !== false;
     if (els.stepEnabledCheckbox) els.stepEnabledCheckbox.checked = step.enabled !== false;
     if (els.stepUrlInput) els.stepUrlInput.value = step.url || "";
     if (els.stepBodyRawInput) els.stepBodyRawInput.value = step.body || "";
@@ -5966,7 +7407,14 @@
           const tr = document.createElement("tr");
           const th = document.createElement("th");
           th.scope = "row";
-          th.textContent = step.enabled ? step.name : `${step.name} [disabled]`;
+          const pm = phaseDisplayMeta(step.phase || "iteration");
+          const pBadge = document.createElement("span");
+          pBadge.className = `phase-badge ${pm.className}`;
+          pBadge.textContent = pm.label;
+          const nameTxt = document.createTextNode(
+            ` ${step.enabled ? step.name : `${step.name} [disabled]`}${step.use_auth === false ? " (No Auth)" : ""}`
+          );
+          th.append(pBadge, nameTxt);
 
           const tdIdx = document.createElement("td");
           tdIdx.className = "mono";
@@ -6047,6 +7495,68 @@
     }
   }
 
+  function collectDryRunJsonFields(value, prefix = "$", out = []) {
+    if (out.length >= 20 || value === null || value === undefined) return out;
+    if (Array.isArray(value)) {
+      if (value.length > 0 && typeof value[0] === "object" && value[0] !== null) {
+        collectDryRunJsonFields(value[0], `${prefix}[*]`, out);
+      }
+      return out;
+    }
+    if (typeof value === "object") {
+      for (const [k, v] of Object.entries(value)) {
+        if (out.length >= 20) break;
+        const nextPath = `${prefix}.${k}`;
+        if (v !== null && typeof v === "object") {
+          collectDryRunJsonFields(v, nextPath, out);
+        } else {
+          const suggested = k.replace(/[^A-Za-z0-9_]/g, "_").replace(/^_+/, "") || "extracted_val";
+          out.push({
+            path: nextPath,
+            varName: suggested,
+            isList: prefix.includes("[*]"),
+          });
+        }
+      }
+    }
+    return out;
+  }
+
+  function applyDryRunFieldExtraction(traceStep, fieldInfo) {
+    if (String(traceStep.phase || "").toLowerCase() === "auth") {
+      state.auth.token_source = { type: "json_path", path: fieldInfo.path };
+      syncAuthPanels();
+      markFormDirty(true);
+      announceStatus(`Set auth token extractor to ${fieldInfo.path}.`);
+      return;
+    }
+    const targetStep =
+      getAllStepsOrdered().find((s) => s.id === traceStep.step_id) || getSelectedStep();
+    if (!targetStep) return;
+    const source = fieldInfo.isList
+      ? { type: "json_list", path: fieldInfo.path, select: { type: "by_vu_id" } }
+      : { type: "json_path", path: fieldInfo.path };
+    const exists = targetStep.extractors.some(
+      (ex) => ex.name === fieldInfo.varName && ex.source?.path === fieldInfo.path
+    );
+    if (!exists) {
+      targetStep.extractors.push({
+        name: fieldInfo.varName,
+        source,
+        required: true,
+        sensitive: isSensitiveAuthFieldKey(fieldInfo.varName),
+        fallback: "",
+      });
+    }
+    state.selectedStepId = targetStep.id;
+    markFormDirty(true);
+    renderStudioAll();
+    renderSingleSetupSteps();
+    setStudioTab("edit");
+    setStepSubTab("extract");
+    announceStatus(`Added extractor {{${fieldInfo.varName}}} (${fieldInfo.path}).`);
+  }
+
   function renderDryRunTraces() {
     if (!els.dryRunTraceList || !els.dryRunSummaryBadge) return;
     const report = state.dryRunReport;
@@ -6073,8 +7583,16 @@
 
       const head = document.createElement("div");
       head.className = "trace-card-head";
+      const titleCluster = document.createElement("div");
+      titleCluster.className = "pipeline-title-cluster";
+      const phaseMeta = phaseDisplayMeta(step.phase || "iteration");
+      const phasePill = document.createElement("span");
+      phasePill.className = `phase-badge ${phaseMeta.className}`;
+      phasePill.textContent = phaseMeta.label;
       const title = document.createElement("strong");
       title.textContent = `#${step.order_number} ${step.step_name} (${step.method})`;
+      titleCluster.append(phasePill, title);
+
       const badge = document.createElement("span");
       badge.className = `badge ${step.passed ? "badge-running" : "badge-failed"}`;
       badge.textContent = step.passed
@@ -6082,7 +7600,7 @@
         : step.aborted_iteration
           ? "ABORTED"
           : "FAIL";
-      head.append(title, badge);
+      head.append(titleCluster, badge);
 
       const metaLine = document.createElement("div");
       metaLine.className = "trace-meta-line mono";
@@ -6125,6 +7643,31 @@
       }
 
       if (step.response_body_preview) {
+        let jsonFields = [];
+        try {
+          const parsedBody = JSON.parse(step.response_body_preview);
+          jsonFields = collectDryRunJsonFields(parsedBody);
+        } catch (_) {}
+
+        if (jsonFields.length > 0) {
+          const extractBar = document.createElement("div");
+          extractBar.className = "dry-run-extract-bar";
+          const lbl = document.createElement("span");
+          lbl.className = "var-chip-label";
+          lbl.textContent = "+ Extract Field:";
+          extractBar.appendChild(lbl);
+          for (const fieldInfo of jsonFields.slice(0, 8)) {
+            const chip = document.createElement("button");
+            chip.type = "button";
+            chip.className = "dry-run-extract-chip";
+            chip.textContent = `+ Extract Field ${fieldInfo.path}`;
+            chip.title = `Extract ${fieldInfo.path} as {{${fieldInfo.varName}}}`;
+            chip.addEventListener("click", () => applyDryRunFieldExtraction(step, fieldInfo));
+            extractBar.appendChild(chip);
+          }
+          card.appendChild(extractBar);
+        }
+
         const det = document.createElement("details");
         det.className = "auto-export-details";
         const sum = document.createElement("summary");
@@ -6239,14 +7782,23 @@
         state.selectedPresetId = null;
         if (els.presetSelect) els.presetSelect.value = "";
         if (els.studioPresetSelect) els.studioPresetSelect.value = "";
-        hydrateScenarioIntoState({
-          schema_version: 1,
-          name: "New API Sequence",
-          base_url: "",
-          default_headers: [],
-          initial_variables: [],
-          steps: [createDefaultStep(0)],
-        });
+        state.auth = createDefaultAuthConfig();
+        state.authTestResult = null;
+        syncAuthPanels();
+        hydrateScenarioIntoState(
+          {
+            schema_version: 1,
+            name: "New API Sequence",
+            base_url: "",
+            default_headers: [],
+            initial_variables: [],
+            steps: [createDefaultStep(0, "iteration")],
+          },
+          [],
+          state.auth
+        );
+        renderSingleSetupSteps();
+        renderSingleVarChips();
         setConfigMode("sequence");
         markFormDirty(false);
       });
@@ -6435,14 +7987,28 @@
         renderVarChips();
       });
     }
+    if (els.studioAddSetupStepBtn) {
+      els.studioAddSetupStepBtn.addEventListener("click", () => {
+        const next = createDefaultStep(state.setupSteps.length, "run_setup");
+        state.setupSteps.push(next);
+        state.selectedStepId = next.id;
+        markFormDirty(true);
+        renderStudioAll();
+        renderSingleSetupSteps();
+        renderSidebarSequenceSummary();
+        setStudioTab("edit");
+        els.stepNameInput?.focus();
+      });
+    }
     if (els.studioAddStepBtn) {
       els.studioAddStepBtn.addEventListener("click", () => {
-        const next = createDefaultStep(state.scenario.steps.length);
+        const next = createDefaultStep(state.scenario.steps.length, "iteration");
         state.scenario.steps.push(next);
         state.selectedStepId = next.id;
         markFormDirty(true);
         renderStudioAll();
         renderSidebarSequenceSummary();
+        setStudioTab("edit");
         els.stepNameInput?.focus();
       });
     }
@@ -6455,6 +8021,7 @@
         step.name = els.stepNameInput.value;
         markFormDirty(true);
         renderPipelineCards();
+        renderSingleSetupSteps();
         renderSidebarSequenceSummary();
       });
     }
@@ -6465,7 +8032,38 @@
         step.method = els.stepMethodSelect.value;
         markFormDirty(true);
         renderPipelineCards();
+        renderSingleSetupSteps();
         renderSidebarSequenceSummary();
+      });
+    }
+    if (els.stepPhaseSelect) {
+      els.stepPhaseSelect.addEventListener("change", () => {
+        const step = getSelectedStep();
+        if (!step) return;
+        const nextPhase = els.stepPhaseSelect.value;
+        const prevContainer = findStepContainer(step.id);
+        const isSetupNext = nextPhase === "run_setup" || nextPhase === "vu_setup";
+        const targetContainer = isSetupNext ? state.setupSteps : state.scenario.steps;
+        step.phase = nextPhase;
+        if (prevContainer && prevContainer !== targetContainer) {
+          const idx = prevContainer.indexOf(step);
+          if (idx >= 0) prevContainer.splice(idx, 1);
+          targetContainer.push(step);
+        }
+        markFormDirty(true);
+        renderStudioAll();
+        renderSingleSetupSteps();
+        renderSingleVarChips();
+        renderSidebarSequenceSummary();
+      });
+    }
+    if (els.stepUseAuthCheckbox) {
+      els.stepUseAuthCheckbox.addEventListener("change", () => {
+        const step = getSelectedStep();
+        if (!step) return;
+        step.use_auth = els.stepUseAuthCheckbox.checked;
+        markFormDirty(true);
+        renderPipelineCards();
       });
     }
     if (els.stepEnabledCheckbox) {
@@ -6475,6 +8073,7 @@
         step.enabled = els.stepEnabledCheckbox.checked;
         markFormDirty(true);
         renderPipelineCards();
+        renderSingleSetupSteps();
         renderSidebarSequenceSummary();
       });
     }

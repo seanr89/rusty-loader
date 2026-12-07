@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast::error::RecvError;
 use tokio_util::sync::CancellationToken;
 
+pub use crate::auth::AuthMetaSummary;
 use crate::changelog::{about_payload, changelog_payload, AboutPayload, ChangelogPayload};
 pub use crate::config::{is_sensitive_header, redact_headers, sanitize_url};
 use crate::config::BenchmarkConfig;
@@ -75,6 +76,10 @@ pub struct MetaResponse {
     pub request_mode: RequestMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scenario: Option<ScenarioMetaSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<AuthMetaSummary>,
+    #[serde(default)]
+    pub setup_step_count: usize,
     #[serde(default)]
     pub run_id: Option<String>,
     #[serde(default)]
@@ -180,6 +185,8 @@ pub fn meta_from_config(
         mode,
         request_mode,
         scenario,
+        auth: config.auth_meta(),
+        setup_step_count: config.setup_step_count(),
         run_id,
         preset_name,
         error_message,
@@ -388,6 +395,10 @@ pub fn build_partial_stats_from_parts(
             status_distribution: latest.status_distribution.clone(),
             error_breakdown: latest.error_breakdown.clone(),
             scenario_stats: None,
+            auth_acquisitions: 0,
+            auth_refreshes: 0,
+            auth_failures: 0,
+            setup_steps_executed: 0,
         };
     }
 
@@ -418,6 +429,10 @@ pub fn build_partial_stats_from_parts(
         status_distribution: HashMap::new(),
         error_breakdown: HashMap::new(),
         scenario_stats: None,
+        auth_acquisitions: 0,
+        auth_refreshes: 0,
+        auth_failures: 0,
+        setup_steps_executed: 0,
     }
 }
 

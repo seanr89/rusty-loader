@@ -1,8 +1,10 @@
+#[cfg(feature = "gui")]
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
+#[cfg(feature = "gui")]
 use reqwest::Client;
 use serde_json::json;
 use tempfile::TempDir;
@@ -10,21 +12,25 @@ use wiremock::matchers::{body_string_contains, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use rusty_loader::cli::HttpMethod;
-use rusty_loader::config::{
-    validate_input_with_review, BenchmarkConfig, BenchmarkConfigInput, BodyMode, HeaderEntry,
-};
+#[cfg(feature = "gui")]
+use rusty_loader::config::validate_input_with_review;
+use rusty_loader::config::{BenchmarkConfig, BenchmarkConfigInput, BodyMode, HeaderEntry};
 use rusty_loader::engine::TestController;
+#[cfg(feature = "gui")]
 use rusty_loader::gui::{start_interactive_gui_server, RunManager};
 use rusty_loader::metrics::TelemetryHub;
+#[cfg(feature = "gui")]
 use rusty_loader::presets::PresetStore;
 use rusty_loader::reporter::{
     generate_pdf_report, render_summary_tables, serialize_csv_report, serialize_json_report,
     ExportReport,
 };
+#[cfg(feature = "gui")]
+use rusty_loader::scenario::DryRunTraceReport;
 use rusty_loader::scenario::{
-    execute_dry_run, ApiStepInput, DryRunTraceReport, ExtractorSource, JsonCheckInput, JsonCheckOp,
-    RequestMode, ScenarioConfigInput, ScenarioVariableInput, StatusExpectation,
-    StepAssertionsInput, StepExtractorInput, StepFailurePolicy,
+    execute_dry_run, ApiStepInput, ExtractorSource, JsonCheckInput, JsonCheckOp, RequestMode,
+    ScenarioConfigInput, ScenarioVariableInput, StatusExpectation, StepAssertionsInput,
+    StepExtractorInput, StepFailurePolicy, StepLifecyclePhase,
 };
 
 fn build_checkout_scenario_input(
@@ -51,10 +57,14 @@ fn build_checkout_scenario_input(
                 value: "user@example.com".to_string(),
                 sensitive: false,
             }],
+            auth: None,
+            setup_steps: Vec::new(),
             steps: vec![
                 ApiStepInput {
                     id: "step_login".to_string(),
                     name: "Login".to_string(),
+                    phase: StepLifecyclePhase::Iteration,
+                    use_auth: true,
                     enabled: true,
                     method: HttpMethod::Post,
                     url: "/auth/login".to_string(),
@@ -72,6 +82,7 @@ fn build_checkout_scenario_input(
                             },
                             required: true,
                             sensitive: true,
+                            fallback: None,
                         },
                         StepExtractorInput {
                             name: "user_id".to_string(),
@@ -80,6 +91,7 @@ fn build_checkout_scenario_input(
                             },
                             required: true,
                             sensitive: false,
+                            fallback: None,
                         },
                     ],
                     assertions: StepAssertionsInput {
@@ -91,6 +103,8 @@ fn build_checkout_scenario_input(
                 ApiStepInput {
                     id: "step_cart".to_string(),
                     name: "Create Cart".to_string(),
+                    phase: StepLifecyclePhase::Iteration,
+                    use_auth: true,
                     enabled: true,
                     method: HttpMethod::Post,
                     url: "/users/{{user_id}}/carts".to_string(),
@@ -111,6 +125,7 @@ fn build_checkout_scenario_input(
                         },
                         required: true,
                         sensitive: false,
+                        fallback: None,
                     }],
                     assertions: StepAssertionsInput {
                         status: StatusExpectation::Any2xx,
@@ -121,6 +136,8 @@ fn build_checkout_scenario_input(
                 ApiStepInput {
                     id: "step_checkout".to_string(),
                     name: "Checkout".to_string(),
+                    phase: StepLifecyclePhase::Iteration,
+                    use_auth: true,
                     enabled: true,
                     method: HttpMethod::Post,
                     url: "/carts/{{cart_id}}/checkout".to_string(),
@@ -310,6 +327,8 @@ async fn test_step_failure_policy_abort_vs_continue() {
                 ApiStepInput {
                     id: "s1".to_string(),
                     name: "Fail But Continue".to_string(),
+                    phase: StepLifecyclePhase::Iteration,
+                    use_auth: true,
                     enabled: true,
                     method: HttpMethod::Post,
                     url: "/auth/login".to_string(),
@@ -326,6 +345,8 @@ async fn test_step_failure_policy_abort_vs_continue() {
                 ApiStepInput {
                     id: "s2".to_string(),
                     name: "Health".to_string(),
+                    phase: StepLifecyclePhase::Iteration,
+                    use_auth: true,
                     enabled: true,
                     method: HttpMethod::Get,
                     url: "/health".to_string(),
@@ -398,6 +419,7 @@ async fn test_dry_run_redacts_secrets_and_scrubs_preview() {
     );
 }
 
+#[cfg(feature = "gui")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_interactive_api_validate_dry_run_and_sequence_execution() {
     let server = MockServer::start().await;

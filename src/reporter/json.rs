@@ -8,6 +8,7 @@ use anyhow::{Context, Result};
 use chrono::Utc;
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::auth::AuthMetaSummary;
 use crate::config::BenchmarkConfig;
 use crate::metrics::stats::BenchmarkStats;
 use crate::scenario::ScenarioMetaSummary;
@@ -36,6 +37,12 @@ pub struct JsonReport {
     /// Optional redacted scenario step metadata for ordered sequences.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scenario: Option<ScenarioMetaSummary>,
+    /// Optional redacted auth token provider metadata.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<AuthMetaSummary>,
+    /// Total number of enabled `RunSetup` and `VuSetup` steps.
+    #[serde(default)]
+    pub setup_step_count: usize,
     /// Flattened benchmark summary metrics.
     #[serde(flatten)]
     pub stats: BenchmarkStats,
@@ -57,6 +64,10 @@ impl<'de> Deserialize<'de> for JsonReport {
             headers: HashMap<String, String>,
             #[serde(default)]
             scenario: Option<ScenarioMetaSummary>,
+            #[serde(default)]
+            auth: Option<AuthMetaSummary>,
+            #[serde(default)]
+            setup_step_count: usize,
         }
 
         let value = serde_json::Value::deserialize(deserializer)?;
@@ -73,6 +84,8 @@ impl<'de> Deserialize<'de> for JsonReport {
             configured_duration_secs: meta.configured_duration_secs,
             headers: meta.headers,
             scenario: meta.scenario,
+            auth: meta.auth,
+            setup_step_count: meta.setup_step_count,
             stats,
         })
     }
@@ -107,6 +120,8 @@ impl JsonReport {
             configured_duration_secs: config.duration.as_secs_f64(),
             headers,
             scenario,
+            auth: config.auth_meta(),
+            setup_step_count: config.setup_step_count(),
             stats: stats.clone(),
         }
     }

@@ -594,6 +594,10 @@ impl MetricsCollector {
             status_distribution: self.status_distribution,
             error_breakdown: self.error_breakdown,
             scenario_stats,
+            auth_acquisitions: 0,
+            auth_refreshes: 0,
+            auth_failures: 0,
+            setup_steps_executed: 0,
         }
     }
 }
