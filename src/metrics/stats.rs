@@ -210,6 +210,14 @@ pub struct BenchmarkStats {
     pub error_breakdown: HashMap<String, u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scenario_stats: Option<ScenarioStats>,
+    #[serde(default)]
+    pub auth_acquisitions: u64,
+    #[serde(default)]
+    pub auth_refreshes: u64,
+    #[serde(default)]
+    pub auth_failures: u64,
+    #[serde(default)]
+    pub setup_steps_executed: u64,
 }
 
 /// Summary of latency percentiles and dispersion metrics in milliseconds.

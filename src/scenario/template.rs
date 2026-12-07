@@ -101,6 +101,17 @@ impl TemplateString {
 
     /// Renders this template using `vars` and `built_ins`, replacing unknown variables with `""`.
     pub fn render(&self, vars: &HashMap<String, String>, built_ins: &BuiltInVars) -> String {
+        self.render_with_extra(vars, built_ins, None)
+    }
+
+    /// Renders this template using `vars`, `built_ins`, and an optional single overlay variable
+    /// (such as the active auth token) without mutating `vars`.
+    pub fn render_with_extra(
+        &self,
+        vars: &HashMap<String, String>,
+        built_ins: &BuiltInVars,
+        extra: Option<(&str, &str)>,
+    ) -> String {
         if let Some(static_val) = self.static_str() {
             return static_val.to_string();
         }
@@ -112,6 +123,14 @@ impl TemplateString {
                 TemplatePart::Var(name) => {
                     if let Some(val) = built_ins.get(name) {
                         out.push_str(&val);
+                    } else if let Some((extra_name, extra_val)) = extra {
+                        if name == extra_name {
+                            out.push_str(extra_val);
+                            continue;
+                        }
+                        if let Some(val) = vars.get(name) {
+                            out.push_str(val);
+                        }
                     } else if let Some(val) = vars.get(name) {
                         out.push_str(val);
                     }

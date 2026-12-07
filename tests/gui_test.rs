@@ -1,18 +1,23 @@
 #![cfg(feature = "gui")]
 
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Method, StatusCode, Url};
+use rusty_loader::auth::{
+    AuthBodyMode, AuthConfigInput, AuthFormField, AuthScope, AuthTestResponse, TokenExpiryPolicy,
+    TokenInjection,
+};
 use rusty_loader::changelog::{AboutPayload, ChangelogPayload, APP_NAME, APP_VERSION};
 use rusty_loader::cli::HttpMethod;
 use rusty_loader::config::{BenchmarkConfig, BenchmarkConfigInput, GuiConfig, HeaderEntry};
 use rusty_loader::engine::TestController;
 use rusty_loader::gui::{
-    meta_from_config, start_gui_server, start_gui_server_with_stores, CompletedRunRecord,
-    CompletedRunSummary, GuiMode, MetaResponse, RunManager,
+    meta_from_config, start_gui_server, start_gui_server_with_stores,
+    start_interactive_gui_server, CompletedRunRecord, CompletedRunSummary, GuiMode, MetaResponse,
+    RunManager,
 };
 use rusty_loader::metrics::{
     BenchmarkStats, LatencyDistribution, LiveCounters, TelemetryHub, TelemetryPhase,
@@ -20,6 +25,7 @@ use rusty_loader::metrics::{
 };
 use rusty_loader::presets::{PresetStore, PresetUpsertRequest, PresetsPayload};
 use rusty_loader::reporter::JsonReport;
+use rusty_loader::scenario::ExtractorSource;
 use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
 use wiremock::matchers::{method, path};
@@ -151,6 +157,9 @@ async fn test_gui_static_assets_and_meta_header_redaction() {
         output_csv: None,
         output_pdf: None,
         scenario: None,
+        auth: None,
+        single_target: None,
+        setup: None,
     });
 
     let hub = Arc::new(TelemetryHub::new(config.duration, config.ramp_up));
@@ -197,6 +206,25 @@ async fn test_gui_static_assets_and_meta_header_redaction() {
     assert!(html.contains(r#"id="about-changelog-category""#));
     assert!(html.contains(r#"id="about-changelog-version""#));
     assert!(html.contains(r#"id="about-changelog-container""#));
+    assert!(html.contains(r#"id="cfg-auth-details""#));
+    assert!(html.contains(r#"id="cfg-auth-enabled""#));
+    assert!(html.contains(r#"id="cfg-auth-scope""#));
+    assert!(html.contains(r#"id="cfg-auth-url""#));
+    assert!(html.contains(r#"id="cfg-auth-body-mode""#));
+    assert!(html.contains(r#"id="cfg-auth-test-btn""#));
+    assert!(html.contains(r#"id="cfg-auth-test-result""#));
+    assert!(html.contains(r#"id="cfg-setup-details""#));
+    assert!(html.contains(r#"id="cfg-add-setup-step-btn""#));
+    assert!(html.contains(r#"id="cfg-var-chips""#));
+    assert!(html.contains(r#"id="cfg-setup-steps-list""#));
+    assert!(html.contains(r#"id="studio-auth-details""#));
+    assert!(html.contains(r#"id="studio-auth-test-btn""#));
+    assert!(html.contains(r#"id="studio-auth-test-result""#));
+    assert!(html.contains(r#"id="studio-setup-pipeline-list""#));
+    assert!(html.contains(r#"id="studio-add-setup-step-btn""#));
+    assert!(html.contains(r#"id="studio-pipeline-list""#));
+    assert!(html.contains(r#"id="step-phase-select""#));
+    assert!(html.contains(r#"id="step-use-auth-checkbox""#));
     assert!(!html.contains("https://"));
     assert!(!html.contains("http://"));
 
@@ -214,6 +242,14 @@ async fn test_gui_static_assets_and_meta_header_redaction() {
     assert!(css.contains(".badge-stopped"));
     assert!(css.contains(".changelog-scope-pill"));
     assert!(css.contains(".release-category-pill"));
+    assert!(css.contains(".auth-details"));
+    assert!(css.contains(".auth-test-result"));
+    assert!(css.contains(".setup-details"));
+    assert!(css.contains(".phase-badge"));
+    assert!(css.contains(".flow-pill-auth"));
+    assert!(css.contains(".flow-pill-no-auth"));
+    assert!(css.contains(".extractor-card"));
+    assert!(css.contains(".dry-run-extract-chip"));
     assert!(!css.contains("https://"));
     assert!(!css.contains("http://"));
 
@@ -227,6 +263,7 @@ async fn test_gui_static_assets_and_meta_header_redaction() {
     assert!(js.contains("/api/stream"));
     assert!(js.contains("/api/stop"));
     assert!(js.contains("/api/presets/recent"));
+    assert!(js.contains("/api/auth/test"));
     assert!(js.contains("kpi-refresh-interval-ms"));
     assert!(js.contains("initKpiRefreshControls"));
     assert!(js.contains("clearMonitorView"));
@@ -234,7 +271,13 @@ async fn test_gui_static_assets_and_meta_header_redaction() {
     assert!(js.contains("clearAllRunHistory"));
     assert!(js.contains("appendFormattedInlineText"));
     assert!(js.contains("renderFullChangelog"));
+    assert!(js.contains("syncAuthPanels"));
+    assert!(js.contains("runAuthTest"));
+    assert!(js.contains("renderSingleSetupSteps"));
+    assert!(js.contains("useExtractorInNextStep"));
+    assert!(js.contains("applyDryRunFieldExtraction"));
     assert!(!js.contains("window.confirm("));
+    assert!(!js.contains("window.alert("));
     assert!(!js.contains("innerHTML"));
     assert!(!js.contains("https://"));
     assert!(!js.contains("http://"));
@@ -351,6 +394,9 @@ async fn test_gui_sse_streaming_history_hydration_and_json_export() {
         output_csv: None,
         output_pdf: None,
         scenario: None,
+        auth: None,
+        single_target: None,
+        setup: None,
     };
 
     let hub = Arc::new(TelemetryHub::with_options(
@@ -507,6 +553,9 @@ async fn test_gui_stop_endpoint_cancels_benchmark_gracefully() {
         output_csv: None,
         output_pdf: None,
         scenario: None,
+        auth: None,
+        single_target: None,
+        setup: None,
     };
 
     let hub = Arc::new(TelemetryHub::with_options(
@@ -629,6 +678,9 @@ async fn test_gui_cli_mode_with_stores_serves_redacted_presets_and_runs() {
         output_csv: None,
         output_pdf: None,
         scenario: None,
+        auth: None,
+        single_target: None,
+        setup: None,
     };
     let archived_id = "cli-archived-1".to_string();
     run_history.record_completed_run(CompletedRunRecord {
@@ -658,6 +710,10 @@ async fn test_gui_cli_mode_with_stores_serves_redacted_presets_and_runs() {
             status_distribution: Default::default(),
             error_breakdown: Default::default(),
             scenario_stats: None,
+            auth_acquisitions: 0,
+            auth_refreshes: 0,
+            auth_failures: 0,
+            setup_steps_executed: 0,
         }),
         snapshots: Vec::new(),
         error_message: None,
@@ -723,4 +779,146 @@ async fn test_gui_cli_mode_with_stores_serves_redacted_presets_and_runs() {
     assert_eq!(missing_export.status(), StatusCode::NOT_FOUND);
 
     server_handle.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_interactive_auth_test_endpoint_session_guard_and_redaction() {
+    let auth_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/oauth/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "access_token": "interactive-auth-test-secret-jwt-999",
+            "expires_in": 900
+        })))
+        .mount(&auth_server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/oauth/fail"))
+        .respond_with(ResponseTemplate::new(401).set_body_string("bad client credentials"))
+        .mount(&auth_server)
+        .await;
+
+    let dir = TempDir::new().expect("temp dir");
+    let presets = Arc::new(PresetStore::load_from_dir(dir.path().to_path_buf()).unwrap());
+    let manager = Arc::new(RunManager::new());
+    let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+    let handle = start_interactive_gui_server(
+        addr,
+        Arc::clone(&manager),
+        Arc::clone(&presets),
+        None,
+        None,
+    )
+    .await
+    .expect("interactive server should start");
+
+    let base_url = handle.url();
+    let token = handle.session_token().to_string();
+    let client = local_http_client();
+
+    let payload = BenchmarkConfigInput {
+        url: format!("{}/v1/orders", auth_server.uri()),
+        auth: Some(AuthConfigInput {
+            enabled: true,
+            method: HttpMethod::Post,
+            url: "/oauth/token".to_string(),
+            headers: Vec::new(),
+            body_mode: AuthBodyMode::FormUrlEncoded,
+            form_fields: vec![
+                AuthFormField {
+                    key: "grant_type".to_string(),
+                    value: "client_credentials".to_string(),
+                    sensitive: false,
+                    enabled: true,
+                },
+                AuthFormField {
+                    key: "client_secret".to_string(),
+                    value: "test-btn-secret".to_string(),
+                    sensitive: true,
+                    enabled: true,
+                },
+            ],
+            body: None,
+            body_file: None,
+            token_source: ExtractorSource::JsonPath {
+                path: "$.access_token".to_string(),
+            },
+            variable_name: "access_token".to_string(),
+            injection: TokenInjection::BearerHeader,
+            scope: AuthScope::RunShared,
+            expiry: TokenExpiryPolicy {
+                expires_in_path: Some("$.expires_in".to_string()),
+                ..Default::default()
+            },
+            timeout: None,
+        }),
+        ..Default::default()
+    };
+
+    // 1. Unauthenticated call must fail with 401
+    let unauth = client
+        .post(format!("{base_url}/api/auth/test"))
+        .json(&payload)
+        .send()
+        .await
+        .expect("unauth /api/auth/test");
+    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+    // 2. Authenticated call returns redacted AuthTestResponse
+    let ok_resp = client
+        .post(format!("{base_url}/api/auth/test"))
+        .header("X-RL-Session", &token)
+        .json(&payload)
+        .send()
+        .await
+        .expect("auth /api/auth/test");
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+    let ok_raw = ok_resp.text().await.unwrap();
+    assert!(!ok_raw.contains("interactive-auth-test-secret-jwt-999"));
+    assert!(!ok_raw.contains("test-btn-secret"));
+
+    let parsed: AuthTestResponse = serde_json::from_str(&ok_raw).expect("valid AuthTestResponse");
+    assert!(parsed.passed);
+    assert_eq!(parsed.status_code, Some(200));
+    assert_eq!(
+        parsed.token_length,
+        Some("interactive-auth-test-secret-jwt-999".len())
+    );
+    assert!(parsed
+        .token_preview_redacted
+        .as_deref()
+        .unwrap_or("")
+        .contains("[REDACTED"));
+    assert_eq!(parsed.expires_in_secs, Some(900));
+    assert!(parsed.error.is_none());
+
+    // 3. Failing auth endpoint reports passed = false cleanly
+    let mut fail_payload = payload.clone();
+    fail_payload.auth.as_mut().unwrap().url = "/oauth/fail".to_string();
+    let fail_resp: AuthTestResponse = client
+        .post(format!("{base_url}/api/auth/test"))
+        .header("X-RL-Session", &token)
+        .json(&fail_payload)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(!fail_resp.passed);
+    assert_eq!(fail_resp.status_code, Some(401));
+    assert!(fail_resp.error.is_some());
+
+    // 4. MetaResponse for compiled auth + setup_steps exposes redacted AuthMetaSummary
+    let compiled = BenchmarkConfig::from_input(payload).expect("compile config");
+    let meta = meta_from_config(&compiled, TelemetryPhase::Idle, GuiMode::Interactive, None, None, None);
+    assert_eq!(meta.setup_step_count, 0);
+    let auth_meta = meta.auth.expect("auth summary on MetaResponse");
+    assert!(auth_meta.enabled);
+    assert_eq!(auth_meta.variable_name, "access_token");
+    assert!(!auth_meta.target_preview.contains("test-btn-secret"));
+
+    manager.shutdown().await;
+    handle.shutdown().await;
 }

@@ -20,7 +20,9 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::oneshot;
 
+use crate::auth::{execute_auth_test, AuthConfigInput};
 use crate::changelog::{about_payload, changelog_payload, APP_VERSION};
+use crate::cli::parse_timeout;
 use crate::config::{
     validate_input_with_review, BenchmarkConfig, BenchmarkConfigInput, ValidationReport,
 };
@@ -180,6 +182,7 @@ struct SaveReportDialogResponse {
 pub fn build_interactive_router(state: InteractiveState) -> Router {
     let protected = Router::new()
         .route("/api/runs/validate", post(post_validate_run))
+        .route("/api/auth/test", post(post_test_auth))
         .route("/api/scenarios/dry-run", post(post_dry_run_scenario))
         .route("/api/runs", get(get_runs).post(post_start_run).delete(delete_all_runs))
         .route("/api/runs/{id}", get(get_run_detail).delete(delete_run))
@@ -363,6 +366,90 @@ async fn post_validate_run(
         review,
     })
     .into_response()
+}
+
+async fn post_test_auth(Json(payload): Json<serde_json::Value>) -> Response {
+    let default_timeout = Duration::from_millis(5000);
+    let mut initial_vars = std::collections::HashMap::new();
+
+    let (auth_cfg, base_url, target_url, timeout) = if payload.get("auth").is_some()
+        || payload.get("scenario").is_some()
+    {
+        let input: BenchmarkConfigInput = match serde_json::from_value(payload.clone()) {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "error": format!("invalid auth test payload: {err}") })),
+                )
+                    .into_response();
+            }
+        };
+        let base_from_top = payload
+            .get("base_url")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        let base_url = base_from_top.or_else(|| {
+            input
+                .scenario
+                .as_ref()
+                .and_then(|s| s.base_url.clone())
+        });
+        let target_url = (!input.url.trim().is_empty()).then_some(input.url.clone());
+        let timeout = parse_timeout(&input.timeout).unwrap_or(default_timeout);
+        if let Some(ref sc) = input.scenario {
+            for var in &sc.initial_variables {
+                initial_vars.insert(var.name.trim().to_string(), var.value.clone());
+            }
+        }
+        let auth = input
+            .auth
+            .or_else(|| input.scenario.and_then(|s| s.auth));
+        let Some(auth) = auth else {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": "missing auth configuration" })),
+            )
+                .into_response();
+        };
+        (auth, base_url, target_url, timeout)
+    } else {
+        let auth: AuthConfigInput = match serde_json::from_value(payload.clone()) {
+            Ok(a) => a,
+            Err(err) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "error": format!("invalid auth configuration: {err}") })),
+                )
+                    .into_response();
+            }
+        };
+        let base_url = payload
+            .get("base_url")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        let target_url = payload
+            .get("target_url")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        let timeout = payload
+            .get("timeout")
+            .and_then(|v| v.as_str())
+            .and_then(|raw| parse_timeout(raw).ok())
+            .unwrap_or(default_timeout);
+        (auth, base_url, target_url, timeout)
+    };
+
+    let result = execute_auth_test(
+        &auth_cfg,
+        base_url.as_deref(),
+        target_url.as_deref(),
+        timeout,
+        &initial_vars,
+    )
+    .await;
+
+    Json(result).into_response()
 }
 
 async fn post_dry_run_scenario(Json(input): Json<BenchmarkConfigInput>) -> Response {

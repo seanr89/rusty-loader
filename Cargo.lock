@@ -2596,6 +2596,7 @@ dependencies = [
  "libc",
  "muda",
  "pdf-writer",
+ "regex",
  "reqwest",
  "rfd",
  "serde",
@@ -2609,6 +2610,7 @@ dependencies = [
  "tokio-util",
  "tower-layer",
  "tower-service",
+ "url",
  "wiremock",
  "wry",
 ]

@@ -293,6 +293,184 @@
               </div>
             </div>
 
+            <details id="cfg-auth-details" class="auto-export-details auth-details">
+              <summary>
+                <span>Authentication (Access Token)</span>
+                <span id="cfg-auth-summary-pill" class="badge badge-idle">Off</span>
+              </summary>
+              <div class="auto-export-fields auth-fields">
+                <div class="auth-two-col auth-toggle-row">
+                  <label class="check-toggle-label">
+                    <input id="cfg-auth-enabled" type="checkbox">
+                    Enable Token Acquisition
+                  </label>
+                  <div class="field">
+                    <label for="cfg-auth-scope">Token Scope</label>
+                    <select id="cfg-auth-scope" class="control-input">
+                      <option value="run_shared">Shared (Once per Run)</option>
+                      <option value="per_vu">Per-VU (Once per VU)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="target-inputs-row">
+                  <div class="field field-method">
+                    <label for="cfg-auth-method">Method</label>
+                    <select id="cfg-auth-method" class="control-input">
+                      <option value="POST" selected>POST</option>
+                      <option value="GET">GET</option>
+                      <option value="PUT">PUT</option>
+                      <option value="PATCH">PATCH</option>
+                      <option value="DELETE">DELETE</option>
+                    </select>
+                  </div>
+                  <div class="field field-url">
+                    <label for="cfg-auth-url">Token Endpoint URL</label>
+                    <input id="cfg-auth-url" type="text" class="control-input mono" placeholder="auth.example.com/oauth/token">
+                  </div>
+                </div>
+
+                <div class="field">
+                  <div class="field-header-row">
+                    <label>Auth Request Headers (optional)</label>
+                    <button id="cfg-auth-add-header-btn" type="button" class="btn btn-secondary btn-sm">+ Add Header</button>
+                  </div>
+                  <div id="cfg-auth-headers-list" class="headers-list"></div>
+                </div>
+
+                <div class="field">
+                  <label for="cfg-auth-body-mode">Auth Body Mode</label>
+                  <select id="cfg-auth-body-mode" class="control-input">
+                    <option value="none">None</option>
+                    <option value="form_urlencoded">Form URL-Encoded</option>
+                    <option value="raw_json">Raw / JSON</option>
+                    <option value="file">From File</option>
+                  </select>
+                </div>
+
+                <div id="cfg-auth-form-fields-wrap" class="field" hidden>
+                  <div class="field-header-row">
+                    <label>Form Fields (application/x-www-form-urlencoded)</label>
+                    <button id="cfg-auth-add-form-field-btn" type="button" class="btn btn-secondary btn-sm">+ Add Field</button>
+                  </div>
+                  <div id="cfg-auth-form-fields-list" class="inline-list-rows"></div>
+                </div>
+
+                <div id="cfg-auth-body-raw-wrap" class="field" hidden>
+                  <label for="cfg-auth-body">Raw / JSON Auth Payload</label>
+                  <textarea id="cfg-auth-body" rows="3" class="control-input mono" placeholder='{"grant_type":"client_credentials"}'></textarea>
+                </div>
+
+                <div id="cfg-auth-body-file-wrap" class="field" hidden>
+                  <label for="cfg-auth-body-file">Auth Payload File Path</label>
+                  <div class="file-picker-row">
+                    <input id="cfg-auth-body-file" type="text" class="control-input mono" placeholder="/path/to/auth-payload.json">
+                    <button id="cfg-auth-choose-body-file-btn" type="button" class="btn btn-secondary btn-sm">Choose File&hellip;</button>
+                  </div>
+                </div>
+
+                <div class="auth-two-col">
+                  <div class="field">
+                    <label for="cfg-auth-token-type">Token Extractor</label>
+                    <select id="cfg-auth-token-type" class="control-input">
+                      <option value="json_path">JSON Path</option>
+                      <option value="header">Response Header</option>
+                      <option value="cookie">Set-Cookie</option>
+                      <option value="regex">Regex Capture</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="cfg-auth-var-name">Variable Name</label>
+                    <input id="cfg-auth-var-name" type="text" class="control-input mono" value="access_token" placeholder="access_token">
+                  </div>
+                </div>
+
+                <div id="cfg-auth-token-expr-wrap" class="field">
+                  <label for="cfg-auth-token-expr">Extractor Path / Header / Pattern</label>
+                  <input id="cfg-auth-token-expr" type="text" class="control-input mono" value="$.access_token" placeholder="$.access_token">
+                </div>
+
+                <div id="cfg-auth-token-regex-opts" class="auth-three-col" hidden>
+                  <div class="field">
+                    <label for="cfg-auth-token-regex-target">Regex Target</label>
+                    <select id="cfg-auth-token-regex-target" class="control-input">
+                      <option value="body">Response Body</option>
+                      <option value="header">Header</option>
+                      <option value="json_path">JSON Path</option>
+                    </select>
+                  </div>
+                  <div class="field" id="cfg-auth-token-regex-target-key-wrap" hidden>
+                    <label for="cfg-auth-token-regex-target-key">Target Header / Path</label>
+                    <input id="cfg-auth-token-regex-target-key" type="text" class="control-input mono" placeholder="authorization">
+                  </div>
+                  <div class="field">
+                    <label for="cfg-auth-token-regex-group">Group</label>
+                    <input id="cfg-auth-token-regex-group" type="number" min="0" step="1" value="1" class="control-input mono">
+                  </div>
+                </div>
+
+                <div class="field">
+                  <label for="cfg-auth-injection-type">Token Injection</label>
+                  <select id="cfg-auth-injection-type" class="control-input">
+                    <option value="bearer_header">Authorization: Bearer &lt;token&gt;</option>
+                    <option value="custom_header">Custom Header</option>
+                    <option value="query_param">Query Parameter</option>
+                    <option value="variable_only">Variable Only ({{access_token}})</option>
+                  </select>
+                </div>
+
+                <div id="cfg-auth-injection-custom-wrap" class="auth-two-col" hidden>
+                  <div class="field">
+                    <label for="cfg-auth-injection-header-name">Header Name</label>
+                    <input id="cfg-auth-injection-header-name" type="text" class="control-input mono" placeholder="X-Auth-Token">
+                  </div>
+                  <div class="field">
+                    <label for="cfg-auth-injection-prefix">Prefix (optional)</label>
+                    <input id="cfg-auth-injection-prefix" type="text" class="control-input mono" placeholder="Bearer ">
+                  </div>
+                </div>
+
+                <div id="cfg-auth-injection-query-wrap" class="field" hidden>
+                  <label for="cfg-auth-injection-param-name">Query Parameter Name</label>
+                  <input id="cfg-auth-injection-param-name" type="text" class="control-input mono" placeholder="access_token">
+                </div>
+
+                <div class="auth-two-col">
+                  <div class="field">
+                    <label for="cfg-auth-expires-in-path">expires_in JSONPath</label>
+                    <input id="cfg-auth-expires-in-path" type="text" class="control-input mono" placeholder="$.expires_in">
+                  </div>
+                  <div class="field">
+                    <label for="cfg-auth-fixed-ttl">Fixed TTL (fallback)</label>
+                    <input id="cfg-auth-fixed-ttl" type="text" class="control-input mono" placeholder="5m">
+                  </div>
+                </div>
+
+                <div class="auth-two-col">
+                  <div class="field">
+                    <label for="cfg-auth-refresh-margin">Refresh Margin</label>
+                    <input id="cfg-auth-refresh-margin" type="text" class="control-input mono" value="30s" placeholder="30s">
+                  </div>
+                  <div class="field">
+                    <label for="cfg-auth-timeout">Auth Timeout</label>
+                    <input id="cfg-auth-timeout" type="text" class="control-input mono" placeholder="5000ms">
+                  </div>
+                </div>
+
+                <label class="check-toggle-label">
+                  <input id="cfg-auth-refresh-on-401" type="checkbox" checked>
+                  Refresh &amp; Retry on HTTP 401
+                </label>
+
+                <div class="auth-test-row">
+                  <button id="cfg-auth-test-btn" type="button" class="btn btn-secondary btn-sm">
+                    Test Token Request
+                  </button>
+                </div>
+                <div id="cfg-auth-test-result" class="notice-banner auth-test-result" hidden role="status" aria-live="polite"></div>
+              </div>
+            </details>
+
             <div id="single-mode-request-details" class="single-mode-request-details">
               <div class="field">
                 <div class="field-header-row">
@@ -342,6 +520,21 @@
                   </div>
                 </div>
               </div>
+
+              <details id="cfg-setup-details" class="auto-export-details setup-details">
+                <summary>
+                  <span>Pre-Run Setup Steps (Run / Per-VU IDs)</span>
+                  <span id="cfg-setup-count" class="nav-count-pill">0</span>
+                </summary>
+                <div class="auto-export-fields">
+                  <div class="field-header-row">
+                    <span class="hint">Seed or fetch IDs once per run or per VU before target load starts.</span>
+                    <button id="cfg-add-setup-step-btn" type="button" class="btn btn-secondary btn-sm">+ Add Setup Step</button>
+                  </div>
+                  <div id="cfg-var-chips" class="var-chip-bar" aria-label="Insert available variable into Target URL, headers, or body"></div>
+                  <div id="cfg-setup-steps-list" class="inline-list-rows"></div>
+                </div>
+              </details>
 
               <div class="convert-sequence-row">
                 <button id="convert-to-sequence-btn" type="button" class="btn btn-secondary btn-sm">
@@ -721,6 +914,174 @@
           </div>
         </div>
 
+        <details id="studio-auth-details" class="auto-export-details auth-details">
+          <summary>
+            <span>Authentication (Access Token)</span>
+            <span id="studio-auth-summary-pill" class="badge badge-idle">Off</span>
+          </summary>
+          <div class="auto-export-fields auth-fields">
+            <div class="studio-auth-top-grid">
+              <label class="check-toggle-label">
+                <input id="studio-auth-enabled" type="checkbox">
+                Enable Token Acquisition
+              </label>
+              <div class="field">
+                <label for="studio-auth-scope">Token Scope</label>
+                <select id="studio-auth-scope" class="control-input">
+                  <option value="run_shared">Shared (Once per Run)</option>
+                  <option value="per_vu">Per-VU (Once per VU)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="studio-auth-method">Method</label>
+                <select id="studio-auth-method" class="control-input">
+                  <option value="POST" selected>POST</option>
+                  <option value="GET">GET</option>
+                  <option value="PUT">PUT</option>
+                  <option value="PATCH">PATCH</option>
+                  <option value="DELETE">DELETE</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="studio-auth-url">Token Endpoint URL</label>
+                <input id="studio-auth-url" type="text" class="control-input mono" placeholder="auth.example.com/oauth/token">
+              </div>
+            </div>
+
+            <div class="field">
+              <div class="field-header-row">
+                <label>Auth Request Headers (optional)</label>
+                <button id="studio-auth-add-header-btn" type="button" class="btn btn-secondary btn-sm">+ Add Header</button>
+              </div>
+              <div id="studio-auth-headers-list" class="headers-list"></div>
+            </div>
+
+            <div class="studio-auth-body-grid">
+              <div class="field">
+                <label for="studio-auth-body-mode">Auth Body Mode</label>
+                <select id="studio-auth-body-mode" class="control-input">
+                  <option value="none">None</option>
+                  <option value="form_urlencoded">Form URL-Encoded</option>
+                  <option value="raw_json">Raw / JSON</option>
+                  <option value="file">From File</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="studio-auth-token-type">Token Extractor</label>
+                <select id="studio-auth-token-type" class="control-input">
+                  <option value="json_path">JSON Path</option>
+                  <option value="header">Response Header</option>
+                  <option value="cookie">Set-Cookie</option>
+                  <option value="regex">Regex Capture</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="studio-auth-var-name">Variable Name</label>
+                <input id="studio-auth-var-name" type="text" class="control-input mono" value="access_token" placeholder="access_token">
+              </div>
+              <div id="studio-auth-token-expr-wrap" class="field">
+                <label for="studio-auth-token-expr">Extractor Path / Header / Pattern</label>
+                <input id="studio-auth-token-expr" type="text" class="control-input mono" value="$.access_token" placeholder="$.access_token">
+              </div>
+            </div>
+
+            <div id="studio-auth-token-regex-opts" class="auth-three-col" hidden>
+              <div class="field">
+                <label for="studio-auth-token-regex-target">Regex Target</label>
+                <select id="studio-auth-token-regex-target" class="control-input">
+                  <option value="body">Response Body</option>
+                  <option value="header">Header</option>
+                  <option value="json_path">JSON Path</option>
+                </select>
+              </div>
+              <div class="field" id="studio-auth-token-regex-target-key-wrap" hidden>
+                <label for="studio-auth-token-regex-target-key">Target Header / Path</label>
+                <input id="studio-auth-token-regex-target-key" type="text" class="control-input mono" placeholder="authorization">
+              </div>
+              <div class="field">
+                <label for="studio-auth-token-regex-group">Group</label>
+                <input id="studio-auth-token-regex-group" type="number" min="0" step="1" value="1" class="control-input mono">
+              </div>
+            </div>
+
+            <div id="studio-auth-form-fields-wrap" class="field" hidden>
+              <div class="field-header-row">
+                <label>Form Fields (application/x-www-form-urlencoded)</label>
+                <button id="studio-auth-add-form-field-btn" type="button" class="btn btn-secondary btn-sm">+ Add Field</button>
+              </div>
+              <div id="studio-auth-form-fields-list" class="inline-list-rows"></div>
+            </div>
+
+            <div id="studio-auth-body-raw-wrap" class="field" hidden>
+              <label for="studio-auth-body">Raw / JSON Auth Payload</label>
+              <textarea id="studio-auth-body" rows="3" class="control-input mono" placeholder='{"grant_type":"client_credentials"}'></textarea>
+            </div>
+
+            <div id="studio-auth-body-file-wrap" class="field" hidden>
+              <label for="studio-auth-body-file">Auth Payload File Path</label>
+              <div class="file-picker-row">
+                <input id="studio-auth-body-file" type="text" class="control-input mono" placeholder="/path/to/auth-payload.json">
+                <button id="studio-auth-choose-body-file-btn" type="button" class="btn btn-secondary btn-sm">Choose File&hellip;</button>
+              </div>
+            </div>
+
+            <div class="studio-auth-body-grid">
+              <div class="field">
+                <label for="studio-auth-injection-type">Token Injection</label>
+                <select id="studio-auth-injection-type" class="control-input">
+                  <option value="bearer_header">Authorization: Bearer &lt;token&gt;</option>
+                  <option value="custom_header">Custom Header</option>
+                  <option value="query_param">Query Parameter</option>
+                  <option value="variable_only">Variable Only ({{access_token}})</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="studio-auth-expires-in-path">expires_in JSONPath</label>
+                <input id="studio-auth-expires-in-path" type="text" class="control-input mono" placeholder="$.expires_in">
+              </div>
+              <div class="field">
+                <label for="studio-auth-fixed-ttl">Fixed TTL (fallback)</label>
+                <input id="studio-auth-fixed-ttl" type="text" class="control-input mono" placeholder="5m">
+              </div>
+              <div class="field">
+                <label for="studio-auth-refresh-margin">Refresh Margin</label>
+                <input id="studio-auth-refresh-margin" type="text" class="control-input mono" value="30s" placeholder="30s">
+              </div>
+            </div>
+
+            <div id="studio-auth-injection-custom-wrap" class="auth-two-col" hidden>
+              <div class="field">
+                <label for="studio-auth-injection-header-name">Header Name</label>
+                <input id="studio-auth-injection-header-name" type="text" class="control-input mono" placeholder="X-Auth-Token">
+              </div>
+              <div class="field">
+                <label for="studio-auth-injection-prefix">Prefix (optional)</label>
+                <input id="studio-auth-injection-prefix" type="text" class="control-input mono" placeholder="Bearer ">
+              </div>
+            </div>
+
+            <div id="studio-auth-injection-query-wrap" class="field" hidden>
+              <label for="studio-auth-injection-param-name">Query Parameter Name</label>
+              <input id="studio-auth-injection-param-name" type="text" class="control-input mono" placeholder="access_token">
+            </div>
+
+            <div class="studio-auth-footer-row">
+              <div class="field">
+                <label for="studio-auth-timeout">Auth Timeout</label>
+                <input id="studio-auth-timeout" type="text" class="control-input mono" placeholder="5000ms">
+              </div>
+              <label class="check-toggle-label">
+                <input id="studio-auth-refresh-on-401" type="checkbox" checked>
+                Refresh &amp; Retry on HTTP 401
+              </label>
+              <button id="studio-auth-test-btn" type="button" class="btn btn-secondary btn-sm">
+                Test Token Request
+              </button>
+            </div>
+            <div id="studio-auth-test-result" class="notice-banner auth-test-result" hidden role="status" aria-live="polite"></div>
+          </div>
+        </details>
+
         <details id="studio-shared-details" class="auto-export-details">
           <summary>Shared Defaults (Base Headers, Initial Variables &amp; Auto-Export)</summary>
           <div class="auto-export-fields">
@@ -747,14 +1108,27 @@
 
       <div class="studio-grid">
         <aside class="panel studio-pipeline" aria-label="Ordered Step Pipeline">
-          <div class="panel-header">
-            <div>
-              <h2>Ordered Call Stack</h2>
-              <p class="panel-subtitle" id="studio-pipeline-count">0 steps</p>
+          <div class="pipeline-section">
+            <div class="panel-header">
+              <div>
+                <h2>Pre-Run Setup</h2>
+                <p class="panel-subtitle" id="studio-setup-pipeline-count">0 setup steps</p>
+              </div>
+              <button id="studio-add-setup-step-btn" type="button" class="btn btn-secondary btn-sm">+ Add Setup</button>
             </div>
-            <button id="studio-add-step-btn" type="button" class="btn btn-primary btn-sm">+ Add Step</button>
+            <ol id="studio-setup-pipeline-list" class="pipeline-list"></ol>
           </div>
-          <ol id="step-pipeline-list" class="pipeline-list"></ol>
+
+          <div class="pipeline-section">
+            <div class="panel-header">
+              <div>
+                <h2>Load Sequence</h2>
+                <p class="panel-subtitle" id="studio-pipeline-count">0 steps</p>
+              </div>
+              <button id="studio-add-step-btn" type="button" class="btn btn-primary btn-sm">+ Add Step</button>
+            </div>
+            <ol id="studio-pipeline-list" class="pipeline-list"></ol>
+          </div>
         </aside>
 
         <section class="panel studio-workspace" aria-label="Step Inspector and Sequence Review">
@@ -774,7 +1148,7 @@
                   <div class="studio-step-header-grid">
                     <div class="field">
                       <label for="step-name-input">Step Name</label>
-                      <input id="step-name-input" type="text" class="control-input" placeholder="e.g. Authenticate">
+                      <input id="step-name-input" type="text" class="control-input" placeholder="e.g. Create Order">
                     </div>
                     <div class="field">
                       <label for="step-method-select">Method</label>
@@ -787,6 +1161,18 @@
                         <option value="HEAD">HEAD</option>
                       </select>
                     </div>
+                    <div class="field">
+                      <label for="step-phase-select">Lifecycle Phase</label>
+                      <select id="step-phase-select" class="control-input">
+                        <option value="iteration">Iteration (Every Loop)</option>
+                        <option value="run_setup">Run Setup (Once)</option>
+                        <option value="vu_setup">Per-VU Setup (Once/VU)</option>
+                      </select>
+                    </div>
+                    <label class="check-toggle-label">
+                      <input id="step-use-auth-checkbox" type="checkbox" checked>
+                      Use Auth Token
+                    </label>
                     <label class="check-toggle-label">
                       <input id="step-enabled-checkbox" type="checkbox" checked>
                       Enabled

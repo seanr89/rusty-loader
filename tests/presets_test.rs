@@ -1,10 +1,17 @@
 use std::fs;
 use std::path::PathBuf;
 
+use rusty_loader::auth::{
+    AuthBodyMode, AuthConfigInput, AuthFormField, AuthScope, TokenExpiryPolicy, TokenInjection,
+};
 use rusty_loader::cli::HttpMethod;
 use rusty_loader::config::{BenchmarkConfigInput, BodyMode, HeaderEntry};
 use rusty_loader::presets::{
     format_cli_command, PresetStore, PresetUpsertRequest, MAX_RECENT_CONFIGS,
+};
+use rusty_loader::scenario::{
+    ApiStepInput, ExtractorSource, ScenarioVariableInput, StepAssertionsInput, StepExtractorInput,
+    StepFailurePolicy, StepLifecyclePhase,
 };
 use tempfile::TempDir;
 
@@ -245,4 +252,127 @@ fn test_preset_store_delete_recent_clear_recent_and_redaction() {
     assert!(after_clear.recent.is_empty());
     assert_eq!(after_clear.presets.len(), 1);
     assert_eq!(after_clear.presets[0].id, preset.id);
+}
+
+#[test]
+fn test_preset_store_and_cli_command_redact_auth_and_setup_secrets() {
+    let dir = TempDir::new().expect("temp dir");
+    let store = PresetStore::load_from_dir(dir.path().to_path_buf()).expect("load store");
+
+    let mut cfg = sample_input("https://api.example.com/v1/orders");
+    cfg.auth = Some(AuthConfigInput {
+        enabled: true,
+        method: HttpMethod::Post,
+        url: "https://svc:auth-url-pass@auth.example.com/oauth/token".to_string(),
+        headers: vec![HeaderEntry {
+            name: "X-Auth-Api-Key".to_string(),
+            value: "secret-auth-header-key".to_string(),
+            enabled: true,
+        }],
+        body_mode: AuthBodyMode::FormUrlEncoded,
+        form_fields: vec![
+            AuthFormField {
+                key: "grant_type".to_string(),
+                value: "client_credentials".to_string(),
+                sensitive: false,
+                enabled: true,
+            },
+            AuthFormField {
+                key: "client_secret".to_string(),
+                value: "super-secret-form-credential".to_string(),
+                sensitive: true,
+                enabled: true,
+            },
+        ],
+        body: Some(r#"{"client_secret":"raw-json-auth-secret"}"#.to_string()),
+        body_file: None,
+        token_source: ExtractorSource::JsonPath {
+            path: "$.access_token".to_string(),
+        },
+        variable_name: "access_token".to_string(),
+        injection: TokenInjection::CustomHeader {
+            header_name: "X-Custom-Auth".to_string(),
+            prefix: "Bearer ".to_string(),
+        },
+        scope: AuthScope::PerVu,
+        expiry: TokenExpiryPolicy::default(),
+        timeout: None,
+    });
+    cfg.setup_steps = vec![ApiStepInput {
+        id: "setup_1".to_string(),
+        name: "Seed".to_string(),
+        phase: StepLifecyclePhase::RunSetup,
+        use_auth: true,
+        enabled: true,
+        method: HttpMethod::Post,
+        url: "https://svc:setup-url-pass@api.example.com/v1/seed".to_string(),
+        headers: vec![HeaderEntry {
+            name: "Authorization".to_string(),
+            value: "Bearer setup-header-secret".to_string(),
+            enabled: true,
+        }],
+        body_mode: BodyMode::Raw,
+        body: Some(r#"{"seed":true}"#.to_string()),
+        body_file: None,
+        timeout: None,
+        think_time: None,
+        extractors: vec![StepExtractorInput {
+            name: "seed_id".to_string(),
+            source: ExtractorSource::JsonPath {
+                path: "$.id".to_string(),
+            },
+            required: true,
+            sensitive: false,
+            fallback: None,
+        }],
+        assertions: StepAssertionsInput::default(),
+        on_failure: StepFailurePolicy::AbortIteration,
+    }];
+    cfg.scenario = Some(rusty_loader::scenario::ScenarioConfigInput {
+        initial_variables: vec![ScenarioVariableInput {
+            name: "api_secret".to_string(),
+            value: "scenario-var-secret".to_string(),
+            sensitive: true,
+        }],
+        ..Default::default()
+    });
+
+    store
+        .create(PresetUpsertRequest {
+            name: "OAuth Preset".to_string(),
+            description: None,
+            config: cfg.clone(),
+        })
+        .expect("create auth preset");
+
+    let redacted_list = store.list_redacted();
+    let redacted_json = serde_json::to_string(&redacted_list).unwrap();
+    for secret in [
+        "super-secret-token",
+        "auth-url-pass",
+        "secret-auth-header-key",
+        "super-secret-form-credential",
+        "raw-json-auth-secret",
+        "setup-url-pass",
+        "setup-header-secret",
+        "scenario-var-secret",
+    ] {
+        assert!(
+            !redacted_json.contains(secret),
+            "list_redacted() leaked secret {secret}"
+        );
+    }
+
+    let redacted_cli = format_cli_command(&cfg, true);
+    assert!(redacted_cli.contains("--auth-url"));
+    assert!(redacted_cli.contains("--auth-form 'client_secret=[REDACTED]'"));
+    assert!(redacted_cli.contains("--auth-header 'X-Auth-Api-Key: [REDACTED]'"));
+    assert!(redacted_cli.contains("--auth-scope per-vu"));
+    assert!(redacted_cli.contains("--auth-header-name X-Custom-Auth"));
+    assert!(!redacted_cli.contains("auth-url-pass"));
+    assert!(!redacted_cli.contains("secret-auth-header-key"));
+    assert!(!redacted_cli.contains("super-secret-form-credential"));
+
+    let raw_cli = format_cli_command(&cfg, false);
+    assert!(raw_cli.contains("super-secret-form-credential"));
 }

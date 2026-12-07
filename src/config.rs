@@ -11,11 +11,25 @@ use reqwest::{Method, Url};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::cli::{parse_duration, parse_header, parse_timeout, Cli, HttpMethod};
+use crate::auth::{
+    compile_auth_config, redact_auth_config, AcquiredToken, AuthBodyMode, AuthConfigInput,
+    AuthFormField, AuthMetaSummary, AuthScope, CompiledAuthConfig, TokenExpiryPolicy,
+    TokenInjection,
+};
+use crate::cli::{parse_duration, parse_header, parse_timeout, Cli, CliAuthScope, HttpMethod};
 use crate::os::OsLimits;
+use crate::scenario::config::{
+    is_sensitive_var_name, redact_step_input, sanitize_url_string_preserving_templates,
+    ApiStepInput, CompiledBody, CompiledHeader, CompiledStep,
+};
+use crate::scenario::template::{parse_template, BuiltInVars, TemplateString};
+use crate::scenario::validate::{
+    compile_scenario_with_context, compile_single_setup, validate_scenario_with_context,
+    validate_single_with_auth_and_setup, CompiledSetup,
+};
 use crate::scenario::{
-    compile_scenario, redact_scenario_input, validate_scenario, CompiledScenario, RequestMode,
-    ScenarioConfigInput, ScenarioMetaSummary, ScenarioReviewReport,
+    redact_scenario_input, CompiledScenario, ExtractorSource, RequestMode, ScenarioConfigInput,
+    ScenarioMetaSummary, ScenarioReviewReport,
 };
 
 /// Errors that can occur when validating and constructing [`BenchmarkConfig`].
@@ -146,6 +160,10 @@ pub struct BenchmarkConfigInput {
     #[serde(default)]
     pub output_pdf: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<AuthConfigInput>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub setup_steps: Vec<ApiStepInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scenario: Option<ScenarioConfigInput>,
 }
 
@@ -166,6 +184,8 @@ impl Default for BenchmarkConfigInput {
             output_json: None,
             output_csv: None,
             output_pdf: None,
+            auth: None,
+            setup_steps: Vec::new(),
             scenario: None,
         }
     }
@@ -258,8 +278,42 @@ pub fn validate_input_with_review(
             );
         };
 
-        let (sc_report, mut review) = validate_scenario(
+        let (sc_report, mut review) = validate_scenario_with_context(
             scenario,
+            input.auth.as_ref(),
+            &input.setup_steps,
+            parsed_timeout,
+            input.concurrency,
+            os_limits,
+        );
+        for (k, v) in sc_report.field_errors {
+            field_errors.insert(k, v);
+        }
+        warnings.extend(sc_report.warnings);
+        review.valid = field_errors.is_empty() && review.valid;
+
+        return (
+            ValidationReport {
+                valid: field_errors.is_empty(),
+                field_errors,
+                warnings,
+            },
+            Some(review),
+        );
+    }
+
+    let has_auth_or_setup =
+        input.auth.as_ref().is_some_and(|a| a.enabled) || !input.setup_steps.is_empty();
+    if has_auth_or_setup {
+        let (sc_report, mut review) = validate_single_with_auth_and_setup(
+            &input.url,
+            input.method,
+            &input.headers,
+            input.body_mode,
+            input.body.as_deref(),
+            input.body_file.as_deref(),
+            input.auth.as_ref(),
+            &input.setup_steps,
             parsed_timeout,
             input.concurrency,
             os_limits,
@@ -458,16 +512,20 @@ pub fn redact_headers(headers: &HeaderMap) -> HashMap<String, String> {
     sanitized
 }
 
-/// Redacts sensitive header values, embedded URL userinfo, and scenario inputs in a [`BenchmarkConfigInput`].
+/// Redacts sensitive header values, embedded URL userinfo, auth credentials, setup steps, and scenario inputs in a [`BenchmarkConfigInput`].
 pub fn redact_config_input(input: &BenchmarkConfigInput) -> BenchmarkConfigInput {
     let mut redacted = input.clone();
-    if let Ok(parsed) = Url::parse(input.url.trim()) {
-        redacted.url = sanitize_url(&parsed);
-    }
+    redacted.url = sanitize_url_string_preserving_templates(&input.url);
     for header in &mut redacted.headers {
         if is_sensitive_header(&header.name) && !header.value.is_empty() {
             header.value = REDACTED_VALUE.to_string();
         }
+    }
+    if let Some(ref auth) = input.auth {
+        redacted.auth = Some(redact_auth_config(auth));
+    }
+    for step in &mut redacted.setup_steps {
+        redact_step_input(step);
     }
     if let Some(ref sc) = input.scenario {
         redacted.scenario = Some(redact_scenario_input(sc));
@@ -533,6 +591,138 @@ impl GuiConfig {
     }
 }
 
+/// Compiled Single-Request target supporting `{{variable}}` interpolation and static fast path.
+#[derive(Debug, Clone)]
+pub struct CompiledSingleTarget {
+    pub method: Method,
+    pub url_template: TemplateString,
+    pub headers: Vec<CompiledHeader>,
+    pub body: Option<CompiledBody>,
+    pub is_static_fast_path: bool,
+}
+
+impl CompiledSingleTarget {
+    /// Compiles a Single-Request target from URL, header entries, and optional body text.
+    pub fn compile(
+        method: Method,
+        raw_url: &str,
+        headers_input: &[HeaderEntry],
+        body: Option<&str>,
+    ) -> Result<Self, ConfigError> {
+        let url_template =
+            parse_template(raw_url.trim()).map_err(ConfigError::InvalidScenario)?;
+        let _ = validate_target_url(&url_template.render_with_dummy())?;
+
+        let mut compiled_headers = Vec::new();
+        for entry in headers_input {
+            if !entry.enabled {
+                continue;
+            }
+            let name_trimmed = entry.name.trim();
+            if name_trimmed.is_empty() {
+                return Err(ConfigError::InvalidHeader(
+                    "header name cannot be empty".to_string(),
+                ));
+            }
+            let header_name = HeaderName::from_str(name_trimmed).map_err(|e| {
+                ConfigError::InvalidHeader(format!("invalid header name '{name_trimmed}': {e}"))
+            })?;
+            let value_template =
+                parse_template(entry.value.trim()).map_err(ConfigError::InvalidScenario)?;
+            let _ = HeaderValue::from_str(value_template.render_with_dummy().trim()).map_err(
+                |e| {
+                    ConfigError::InvalidHeader(format!(
+                        "invalid header value for '{name_trimmed}': {e}"
+                    ))
+                },
+            )?;
+            compiled_headers.push(CompiledHeader {
+                name: header_name,
+                value_template,
+                sensitive: is_sensitive_header(name_trimmed),
+            });
+        }
+
+        let compiled_body = match body {
+            Some(raw) if !raw.is_empty() => {
+                Some(CompiledBody::Text(parse_template(raw).map_err(ConfigError::InvalidScenario)?))
+            }
+            _ => None,
+        };
+
+        let is_static_fast_path = url_template.is_static()
+            && compiled_headers.iter().all(|h| h.value_template.is_static())
+            && compiled_body.as_ref().is_none_or(|b| match b {
+                CompiledBody::Text(t) => t.is_static(),
+                CompiledBody::Binary(_) => true,
+            });
+
+        Ok(Self {
+            method,
+            url_template,
+            headers: compiled_headers,
+            body: compiled_body,
+            is_static_fast_path,
+        })
+    }
+
+    /// Builds a [`reqwest::Request`] for a dynamic Single-Request execution.
+    pub fn build_request(
+        &self,
+        vars: &HashMap<String, String>,
+        built_ins: &BuiltInVars,
+        auth_cfg: Option<&CompiledAuthConfig>,
+        token: Option<&AcquiredToken>,
+    ) -> Result<reqwest::Request, String> {
+        let auth_overlay = match (auth_cfg, token) {
+            (Some(cfg), Some(tok)) => Some((cfg.variable_name.as_str(), tok.raw_token.as_str())),
+            _ => None,
+        };
+
+        let rendered_url = self
+            .url_template
+            .render_with_extra(vars, built_ins, auth_overlay);
+        let parsed_url = Url::parse(&rendered_url)
+            .map_err(|err| format!("failed to build URL '{rendered_url}': {err}"))?;
+
+        let mut request = reqwest::Request::new(self.method.clone(), parsed_url);
+        let mut resolved_headers = HeaderMap::with_capacity(self.headers.len() + 1);
+        for hdr in &self.headers {
+            let rendered_val = hdr
+                .value_template
+                .render_with_extra(vars, built_ins, auth_overlay);
+            let val = HeaderValue::from_str(rendered_val.trim()).map_err(|err| {
+                format!(
+                    "invalid rendered value for header '{}': {err}",
+                    hdr.name.as_str()
+                )
+            })?;
+            resolved_headers.append(hdr.name.clone(), val);
+        }
+        if !resolved_headers.is_empty() {
+            *request.headers_mut() = resolved_headers;
+        }
+
+        if let Some(ref body_tpl) = self.body {
+            match body_tpl {
+                CompiledBody::Text(tpl) => {
+                    let rendered = tpl.render_with_extra(vars, built_ins, auth_overlay);
+                    *request.body_mut() = Some(reqwest::Body::from(rendered));
+                }
+                CompiledBody::Binary(bytes) => {
+                    *request.body_mut() = Some(reqwest::Body::from(bytes.clone()));
+                }
+            }
+        }
+
+        if let (Some(cfg), Some(tok)) = (auth_cfg, token) {
+            cfg.injection.apply_to_request(&mut request, tok);
+        }
+
+        Ok(request)
+    }
+}
+
 /// Strongly typed, validated runtime configuration for a benchmark run.
 #[derive(Debug, Clone)]
 pub struct BenchmarkConfig {
@@ -548,6 +738,9 @@ pub struct BenchmarkConfig {
     pub output_csv: Option<PathBuf>,
     pub output_pdf: Option<PathBuf>,
     pub scenario: Option<Arc<CompiledScenario>>,
+    pub auth: Option<Arc<CompiledAuthConfig>>,
+    pub single_target: Option<Arc<CompiledSingleTarget>>,
+    pub setup: Option<Arc<CompiledSetup>>,
 }
 
 impl BenchmarkConfig {
@@ -564,8 +757,17 @@ impl BenchmarkConfig {
         output_json: Option<PathBuf>,
         output_csv: Option<PathBuf>,
         output_pdf: Option<PathBuf>,
+        auth: Option<Arc<CompiledAuthConfig>>,
+        single_target: Option<Arc<CompiledSingleTarget>>,
+        setup: Option<Arc<CompiledSetup>>,
     ) -> Result<Self, ConfigError> {
-        let parsed_url = validate_target_url(raw_url)?;
+        let parsed_url = if single_target.is_some() {
+            let tpl = parse_template(raw_url.trim()).map_err(ConfigError::InvalidScenario)?;
+            let dummy = validate_target_url(&tpl.render_with_dummy())?;
+            Url::parse(raw_url.trim()).unwrap_or(dummy)
+        } else {
+            validate_target_url(raw_url)?
+        };
 
         if concurrency == 0 {
             return Err(ConfigError::InvalidConcurrency(concurrency));
@@ -596,6 +798,9 @@ impl BenchmarkConfig {
             output_csv,
             output_pdf,
             scenario: None,
+            auth,
+            single_target,
+            setup,
         })
     }
 
@@ -604,21 +809,51 @@ impl BenchmarkConfig {
         let _ = GuiConfig::from_cli(&cli)?;
 
         let mut headers = HeaderMap::new();
+        let mut header_entries = Vec::with_capacity(cli.headers.len());
         for raw_header in &cli.headers {
             let (name, value) =
                 parse_header(raw_header).map_err(ConfigError::InvalidHeader)?;
+            header_entries.push(HeaderEntry {
+                name: name.as_str().to_string(),
+                value: value.to_str().unwrap_or("").to_string(),
+                enabled: true,
+            });
             headers.append(name, value);
         }
 
         let body = match cli.body {
-            Some(raw_body) => {
+            Some(ref raw_body) => {
                 if let Some(file_path) = raw_body.strip_prefix('@') {
                     Some(read_body_file(file_path)?)
                 } else {
-                    Some(raw_body)
+                    Some(raw_body.clone())
                 }
             }
             None => None,
+        };
+
+        let auth_input = auth_input_from_cli(&cli)?;
+        let compiled_auth = match auth_input {
+            Some(ref auth_cfg) => Some(Arc::new(
+                compile_auth_config(auth_cfg, None, Some(&cli.url), cli.timeout)
+                    .map_err(ConfigError::InvalidScenario)?,
+            )),
+            None => None,
+        };
+
+        let has_templates = cli.url.contains("{{")
+            || header_entries.iter().any(|h| h.value.contains("{{"))
+            || body.as_deref().is_some_and(|b| b.contains("{{"));
+
+        let single_target = if compiled_auth.is_some() || has_templates {
+            Some(Arc::new(CompiledSingleTarget::compile(
+                Method::from(cli.method),
+                &cli.url,
+                &header_entries,
+                body.as_deref(),
+            )?))
+        } else {
+            None
         };
 
         Self::build_from_parts(
@@ -633,6 +868,9 @@ impl BenchmarkConfig {
             cli.output_json,
             cli.output_csv,
             cli.output_pdf,
+            compiled_auth,
+            single_target,
+            None,
         )
     }
 
@@ -661,7 +899,30 @@ impl BenchmarkConfig {
             let scenario_input = input.scenario.ok_or_else(|| {
                 ConfigError::InvalidScenario("missing sequence scenario configuration".to_string())
             })?;
-            let compiled = compile_scenario(&scenario_input, timeout)?;
+            let effective_auth = input
+                .auth
+                .as_ref()
+                .or(scenario_input.auth.as_ref())
+                .filter(|a| a.enabled)
+                .cloned();
+            let compiled = compile_scenario_with_context(
+                &scenario_input,
+                input.auth.as_ref(),
+                &input.setup_steps,
+                timeout,
+            )?;
+            let compiled_auth = match effective_auth {
+                Some(ref auth_cfg) => Some(Arc::new(
+                    compile_auth_config(
+                        auth_cfg,
+                        compiled.base_url.as_deref(),
+                        None,
+                        timeout,
+                    )
+                    .map_err(ConfigError::InvalidScenario)?,
+                )),
+                None => None,
+            };
             let first_step = compiled.steps.first().ok_or_else(|| {
                 ConfigError::InvalidScenario("sequence must contain at least one enabled step".to_string())
             })?;
@@ -682,16 +943,38 @@ impl BenchmarkConfig {
                 output_csv: input.output_csv,
                 output_pdf: input.output_pdf,
                 scenario: Some(Arc::new(compiled)),
+                auth: compiled_auth,
+                single_target: None,
+                setup: None,
             });
         }
 
-        let mut headers = HeaderMap::new();
-        for entry in &input.headers {
-            if !entry.enabled {
-                continue;
+        let has_auth = input.auth.as_ref().is_some_and(|a| a.enabled);
+        let has_setup = !input.setup_steps.is_empty();
+
+        if has_auth || has_setup {
+            let (report, _) = validate_single_with_auth_and_setup(
+                &input.url,
+                input.method,
+                &input.headers,
+                input.body_mode,
+                input.body.as_deref(),
+                input.body_file.as_deref(),
+                input.auth.as_ref(),
+                &input.setup_steps,
+                timeout,
+                input.concurrency,
+                None,
+            );
+            if !report.valid {
+                let first_err = report
+                    .field_errors
+                    .values()
+                    .next()
+                    .cloned()
+                    .unwrap_or_else(|| "invalid benchmark configuration".to_string());
+                return Err(ConfigError::InvalidScenario(first_err));
             }
-            let (name, value) = validate_header_entry(&entry.name, &entry.value)?;
-            headers.append(name, value);
         }
 
         let body = match input.body_mode {
@@ -707,6 +990,55 @@ impl BenchmarkConfig {
             }
         };
 
+        let compiled_auth = match input.auth.as_ref().filter(|a| a.enabled) {
+            Some(auth_cfg) => Some(Arc::new(
+                compile_auth_config(auth_cfg, None, Some(&input.url), timeout)
+                    .map_err(ConfigError::InvalidScenario)?,
+            )),
+            None => None,
+        };
+
+        let compiled_setup = if has_setup {
+            let s = compile_single_setup(&input.setup_steps, &input.url)?;
+            (!s.run_setup_steps.is_empty() || !s.vu_setup_steps.is_empty()).then(|| Arc::new(s))
+        } else {
+            None
+        };
+
+        let has_templates = input.url.contains("{{")
+            || input.headers.iter().any(|h| h.enabled && h.value.contains("{{"))
+            || body.as_deref().is_some_and(|b| b.contains("{{"));
+
+        let mut headers = HeaderMap::new();
+        for entry in &input.headers {
+            if !entry.enabled {
+                continue;
+            }
+            if has_templates || has_auth || has_setup {
+                let tpl = parse_template(entry.value.trim()).map_err(ConfigError::InvalidScenario)?;
+                let (name, value) = validate_header_entry(&entry.name, &tpl.render_with_dummy())?;
+                if tpl.is_static() {
+                    headers.append(name, value);
+                } else if let Ok(raw_hv) = HeaderValue::from_str(entry.value.trim()) {
+                    headers.append(name, raw_hv);
+                }
+            } else {
+                let (name, value) = validate_header_entry(&entry.name, &entry.value)?;
+                headers.append(name, value);
+            }
+        }
+
+        let single_target = if has_auth || compiled_setup.is_some() || has_templates {
+            Some(Arc::new(CompiledSingleTarget::compile(
+                Method::from(input.method),
+                &input.url,
+                &input.headers,
+                body.as_deref(),
+            )?))
+        } else {
+            None
+        };
+
         Self::build_from_parts(
             &input.url,
             input.concurrency,
@@ -719,6 +1051,9 @@ impl BenchmarkConfig {
             input.output_json,
             input.output_csv,
             input.output_pdf,
+            compiled_auth,
+            single_target,
+            compiled_setup,
         )
     }
 
@@ -727,12 +1062,64 @@ impl BenchmarkConfig {
         self.scenario.is_some()
     }
 
-    /// Returns the number of distinct HTTP origins targeted by this benchmark (>= 1).
-    pub fn unique_host_count(&self) -> usize {
+    /// Returns `true` when Single-Request mode requires dynamic per-request template/token rendering.
+    pub fn uses_dynamic_single_target(&self) -> bool {
+        self.auth.is_some()
+            || self.setup.is_some()
+            || self
+                .single_target
+                .as_ref()
+                .is_some_and(|t| !t.is_static_fast_path)
+    }
+
+    /// Returns the compiled `RunSetup` steps for either Sequence or Single-Request mode.
+    pub fn run_setup_steps(&self) -> &[CompiledStep] {
+        if let Some(ref sc) = self.scenario {
+            &sc.run_setup_steps
+        } else if let Some(ref setup) = self.setup {
+            &setup.run_setup_steps
+        } else {
+            &[]
+        }
+    }
+
+    /// Returns the compiled `VuSetup` steps for either Sequence or Single-Request mode.
+    pub fn vu_setup_steps(&self) -> &[CompiledStep] {
+        if let Some(ref sc) = self.scenario {
+            &sc.vu_setup_steps
+        } else if let Some(ref setup) = self.setup {
+            &setup.vu_setup_steps
+        } else {
+            &[]
+        }
+    }
+
+    /// Returns the total count of enabled setup steps (`RunSetup` + `VuSetup`).
+    pub fn setup_step_count(&self) -> usize {
+        self.run_setup_steps().len() + self.vu_setup_steps().len()
+    }
+
+    /// Returns static initial variables when executing in sequence mode.
+    pub fn initial_variables(&self) -> &[(String, String, bool)] {
         self.scenario
             .as_ref()
+            .map(|s| s.initial_variables.as_slice())
+            .unwrap_or(&[])
+    }
+
+    /// Returns the number of distinct HTTP origins targeted by this benchmark (>= 1).
+    pub fn unique_host_count(&self) -> usize {
+        let base = self
+            .scenario
+            .as_ref()
             .map(|s| s.unique_host_count.max(1))
-            .unwrap_or(1)
+            .unwrap_or(1);
+        let setup_hosts = self
+            .setup
+            .as_ref()
+            .map(|s| s.unique_host_count)
+            .unwrap_or(0);
+        base.max(setup_hosts).max(1)
     }
 
     /// Returns redacted scenario step metadata when executing in sequence mode.
@@ -740,10 +1127,118 @@ impl BenchmarkConfig {
         self.scenario.as_ref().map(|s| s.meta_summary())
     }
 
+    /// Returns redacted authentication summary metadata when auth is enabled.
+    pub fn auth_meta(&self) -> Option<AuthMetaSummary> {
+        self.auth.as_ref().map(|a| a.meta_summary())
+    }
+
     /// Returns the resolved request body as a byte slice, if configured.
     pub fn body_bytes(&self) -> Option<&[u8]> {
         self.body.as_deref().map(str::as_bytes)
     }
+}
+
+/// Parses optional `--auth-*` CLI flags into an [`AuthConfigInput`].
+pub fn auth_input_from_cli(cli: &Cli) -> Result<Option<AuthConfigInput>, ConfigError> {
+    let Some(ref raw_url) = cli.auth_url else {
+        return Ok(None);
+    };
+    let trimmed_url = raw_url.trim();
+    if trimmed_url.is_empty() {
+        return Ok(None);
+    }
+
+    let mut headers = Vec::with_capacity(cli.auth_header.len());
+    for raw_hdr in &cli.auth_header {
+        let (name, value) = parse_header(raw_hdr).map_err(ConfigError::InvalidHeader)?;
+        headers.push(HeaderEntry {
+            name: name.as_str().to_string(),
+            value: value.to_str().unwrap_or("").to_string(),
+            enabled: true,
+        });
+    }
+
+    let (body_mode, form_fields, body, body_file) = if !cli.auth_form.is_empty() {
+        let mut fields = Vec::with_capacity(cli.auth_form.len());
+        for raw_field in &cli.auth_form {
+            let Some((key, val)) = raw_field.split_once('=') else {
+                return Err(ConfigError::InvalidScenario(format!(
+                    "malformed --auth-form '{raw_field}': expected KEY=VALUE"
+                )));
+            };
+            let k_trimmed = key.trim();
+            if k_trimmed.is_empty() {
+                return Err(ConfigError::InvalidScenario(format!(
+                    "malformed --auth-form '{raw_field}': key cannot be empty"
+                )));
+            }
+            fields.push(AuthFormField {
+                key: k_trimmed.to_string(),
+                value: val.to_string(),
+                sensitive: is_sensitive_var_name(k_trimmed),
+                enabled: true,
+            });
+        }
+        (AuthBodyMode::FormUrlEncoded, fields, None, None)
+    } else if let Some(ref raw_body) = cli.auth_body {
+        if let Some(file_path) = raw_body.strip_prefix('@') {
+            let p = file_path.trim();
+            if p.is_empty() {
+                return Err(ConfigError::EmptyBodyFilePath);
+            }
+            (AuthBodyMode::File, Vec::new(), None, Some(PathBuf::from(p)))
+        } else {
+            (
+                AuthBodyMode::RawJson,
+                Vec::new(),
+                Some(raw_body.clone()),
+                None,
+            )
+        }
+    } else {
+        (AuthBodyMode::None, Vec::new(), None, None)
+    };
+
+    let injection = if let Some(ref hdr_name) = cli.auth_header_name {
+        TokenInjection::CustomHeader {
+            header_name: hdr_name.clone(),
+            prefix: cli.auth_prefix.clone().unwrap_or_default(),
+        }
+    } else if let Some(ref prefix) = cli.auth_prefix {
+        TokenInjection::CustomHeader {
+            header_name: "Authorization".to_string(),
+            prefix: prefix.clone(),
+        }
+    } else {
+        TokenInjection::BearerHeader
+    };
+
+    let scope = match cli.auth_scope {
+        CliAuthScope::Shared => AuthScope::RunShared,
+        CliAuthScope::PerVu => AuthScope::PerVu,
+    };
+
+    Ok(Some(AuthConfigInput {
+        enabled: true,
+        method: cli.auth_method,
+        url: trimmed_url.to_string(),
+        headers,
+        body_mode,
+        form_fields,
+        body,
+        body_file,
+        token_source: ExtractorSource::JsonPath {
+            path: cli.auth_json_path.clone(),
+        },
+        variable_name: "access_token".to_string(),
+        injection,
+        scope,
+        expiry: TokenExpiryPolicy {
+            expires_in_path: cli.auth_expires_in_path.clone(),
+            ..Default::default()
+        },
+        timeout: None,
+    }))
 }
 
 impl TryFrom<Cli> for BenchmarkConfig {
@@ -793,6 +1288,8 @@ mod tests {
             output_json: None,
             output_csv: None,
             output_pdf: None,
+            auth: None,
+            setup_steps: Vec::new(),
             scenario: None,
         };
 
@@ -842,6 +1339,8 @@ mod tests {
             output_json: None,
             output_csv: None,
             output_pdf: None,
+            auth: None,
+            setup_steps: Vec::new(),
             scenario: None,
         };
 

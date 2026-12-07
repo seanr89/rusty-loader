@@ -8,6 +8,7 @@ use anyhow::{Context, Result};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
+use crate::auth::AuthMetaSummary;
 use crate::changelog::APP_VERSION;
 use crate::config::{redact_headers, sanitize_url, BenchmarkConfig};
 use crate::metrics::snapshot::TelemetrySnapshot;
@@ -102,6 +103,12 @@ pub struct ExportReport {
     /// Optional redacted scenario step metadata for ordered multi-step sequences.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scenario: Option<ScenarioMetaSummary>,
+    /// Optional redacted auth token provider metadata.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<AuthMetaSummary>,
+    /// Total number of enabled `RunSetup` and `VuSetup` steps.
+    #[serde(default)]
+    pub setup_step_count: usize,
 }
 
 impl ExportReport {
@@ -137,6 +144,8 @@ impl ExportReport {
             stats: stats.clone(),
             snapshots,
             scenario,
+            auth: config.auth_meta(),
+            setup_step_count: config.setup_step_count(),
         }
     }
 
@@ -158,6 +167,8 @@ impl ExportReport {
             stats,
             snapshots: record.snapshots.clone(),
             scenario: record.meta.scenario.clone(),
+            auth: record.meta.auth.clone(),
+            setup_step_count: record.meta.setup_step_count,
         })
     }
 
@@ -171,6 +182,8 @@ impl ExportReport {
             configured_duration_secs: self.configured_duration_secs,
             headers: self.headers.clone(),
             scenario: self.scenario.clone(),
+            auth: self.auth.clone(),
+            setup_step_count: self.setup_step_count,
             stats: self.stats.clone(),
         }
     }

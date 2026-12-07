@@ -19,6 +19,10 @@
   --badge-warn-fg-light: #92400e;
   --badge-err-bg-light: #fee2e2;
   --badge-err-fg-light: #991b1b;
+  --badge-info-bg-light: #e0f2fe;
+  --badge-info-fg-light: #0369a1;
+  --badge-purple-bg-light: #f3e8ff;
+  --badge-purple-fg-light: #6b21a8;
   --grid-line-light: rgba(15, 23, 42, 0.08);
   --scrollbar-track-light: #eef2f7;
   --scrollbar-thumb-light: #94a3b8;
@@ -43,6 +47,10 @@
   --badge-warn-fg-dark: #fbbf24;
   --badge-err-bg-dark: rgba(239, 68, 68, 0.18);
   --badge-err-fg-dark: #fca5a5;
+  --badge-info-bg-dark: rgba(56, 189, 248, 0.16);
+  --badge-info-fg-dark: #38bdf8;
+  --badge-purple-bg-dark: rgba(168, 85, 247, 0.18);
+  --badge-purple-fg-dark: #d8b4fe;
   --grid-line-dark: rgba(241, 245, 249, 0.09);
   --scrollbar-track-dark: #111827;
   --scrollbar-thumb-dark: #475569;
@@ -67,6 +75,10 @@
   --badge-warn-fg: var(--badge-warn-fg-light);
   --badge-err-bg: var(--badge-err-bg-light);
   --badge-err-fg: var(--badge-err-fg-light);
+  --badge-info-bg: var(--badge-info-bg-light);
+  --badge-info-fg: var(--badge-info-fg-light);
+  --badge-purple-bg: var(--badge-purple-bg-light);
+  --badge-purple-fg: var(--badge-purple-fg-light);
   --grid-line: var(--grid-line-light);
   --scrollbar-track: var(--scrollbar-track-light);
   --scrollbar-thumb: var(--scrollbar-thumb-light);
@@ -116,6 +128,10 @@
     --badge-warn-fg: var(--badge-warn-fg-dark);
     --badge-err-bg: var(--badge-err-bg-dark);
     --badge-err-fg: var(--badge-err-fg-dark);
+    --badge-info-bg: var(--badge-info-bg-dark);
+    --badge-info-fg: var(--badge-info-fg-dark);
+    --badge-purple-bg: var(--badge-purple-bg-dark);
+    --badge-purple-fg: var(--badge-purple-fg-dark);
     --grid-line: var(--grid-line-dark);
     --scrollbar-track: var(--scrollbar-track-dark);
     --scrollbar-thumb: var(--scrollbar-thumb-dark);
@@ -141,6 +157,10 @@
     --badge-warn-fg: light-dark(var(--badge-warn-fg-light), var(--badge-warn-fg-dark));
     --badge-err-bg: light-dark(var(--badge-err-bg-light), var(--badge-err-bg-dark));
     --badge-err-fg: light-dark(var(--badge-err-fg-light), var(--badge-err-fg-dark));
+    --badge-info-bg: light-dark(var(--badge-info-bg-light), var(--badge-info-bg-dark));
+    --badge-info-fg: light-dark(var(--badge-info-fg-light), var(--badge-info-fg-dark));
+    --badge-purple-bg: light-dark(var(--badge-purple-bg-light), var(--badge-purple-bg-dark));
+    --badge-purple-fg: light-dark(var(--badge-purple-fg-light), var(--badge-purple-fg-dark));
     --grid-line: light-dark(var(--grid-line-light), var(--grid-line-dark));
     --scrollbar-track: light-dark(var(--scrollbar-track-light), var(--scrollbar-track-dark));
     --scrollbar-thumb: light-dark(var(--scrollbar-thumb-light), var(--scrollbar-thumb-dark));
@@ -2158,9 +2178,256 @@ textarea.control-input {
 
 .studio-step-header-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.4fr) 120px auto;
+  grid-template-columns: minmax(0, 1.3fr) 110px minmax(155px, 0.9fr) auto auto;
   gap: 0.65rem;
   align-items: end;
+}
+
+.auth-details summary,
+.setup-details summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+}
+
+.auth-details summary::before,
+.setup-details summary::before {
+  content: "\25B8 ";
+  margin-inline-end: 0.1rem;
+}
+
+.auth-details[open] summary::before,
+.setup-details[open] summary::before {
+  content: "\25BE ";
+}
+
+.auth-fields {
+  gap: 0.6rem;
+}
+
+.auth-two-col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.55rem;
+  align-items: end;
+}
+
+.auth-three-col {
+  display: grid;
+  grid-template-columns: minmax(110px, 0.9fr) minmax(110px, 1fr) 80px;
+  gap: 0.5rem;
+  align-items: end;
+}
+
+.auth-toggle-row {
+  align-items: center;
+}
+
+.studio-auth-top-grid {
+  display: grid;
+  grid-template-columns: auto minmax(170px, 0.9fr) 110px minmax(0, 1.8fr);
+  gap: 0.65rem;
+  align-items: end;
+}
+
+.studio-auth-body-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 0.65rem;
+  align-items: end;
+}
+
+.studio-auth-footer-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  align-items: end;
+  justify-content: space-between;
+}
+
+.auth-form-field-row {
+  display: grid;
+  grid-template-columns: auto minmax(85px, 0.8fr) minmax(95px, 1fr) auto auto auto;
+  gap: 0.35rem;
+  align-items: center;
+  padding: 0.4rem;
+  border-radius: 7px;
+  background: var(--surface-card);
+  border: 1px solid var(--border-subtle);
+}
+
+.auth-test-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.auth-test-result {
+  font-size: 0.78rem;
+  padding: 0.5rem 0.65rem;
+}
+
+.auth-test-result.is-pass {
+  background: var(--badge-ok-bg);
+  color: var(--badge-ok-fg);
+  border-color: transparent;
+}
+
+.setup-step-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding: 0.55rem;
+  border-radius: 8px;
+  background: var(--surface-card);
+  border: 1px solid var(--border-subtle);
+}
+
+.setup-step-head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  gap: 0.4rem;
+  align-items: center;
+}
+
+.setup-step-target-row {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr);
+  gap: 0.4rem;
+  align-items: center;
+}
+
+.setup-extractor-row {
+  display: grid;
+  grid-template-columns: minmax(80px, 0.8fr) 110px minmax(100px, 1fr) auto auto;
+  gap: 0.35rem;
+  align-items: center;
+}
+
+.pipeline-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.pipeline-section + .pipeline-section {
+  padding-block-start: 0.65rem;
+  border-block-start: 1px solid var(--border-subtle);
+}
+
+.phase-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.1rem 0.42rem;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  border: 1px solid transparent;
+}
+
+.phase-auth {
+  background: var(--badge-purple-bg);
+  color: var(--badge-purple-fg);
+}
+
+.phase-run-setup {
+  background: var(--badge-info-bg);
+  color: var(--badge-info-fg);
+}
+
+.phase-vu-setup {
+  background: var(--badge-warn-bg);
+  color: var(--badge-warn-fg);
+}
+
+.phase-iteration {
+  background: var(--badge-ok-bg);
+  color: var(--badge-ok-fg);
+}
+
+.flow-pill-auth {
+  background: var(--badge-purple-bg);
+  color: var(--badge-purple-fg);
+  border-color: transparent;
+}
+
+.flow-pill-no-auth {
+  background: var(--surface-elevated);
+  color: var(--text-muted);
+}
+
+.extractor-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding: 0.55rem;
+  border-radius: 8px;
+  background: var(--surface-muted);
+  border: 1px solid var(--border-subtle);
+}
+
+.extractor-main-row {
+  display: grid;
+  grid-template-columns: minmax(110px, 0.9fr) 145px minmax(130px, 1.3fr) auto auto auto;
+  gap: 0.4rem;
+  align-items: center;
+}
+
+.extractor-sub-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.extractor-extra-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 0.4rem;
+  align-items: end;
+  flex: 1 1 280px;
+}
+
+.extractor-actions-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.use-next-step-btn {
+  white-space: nowrap;
+}
+
+.dry-run-extract-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  align-items: center;
+  padding: 0.38rem 0.5rem;
+  border-radius: 7px;
+  background: var(--surface-card);
+  border: 1px dashed var(--border-strong);
+}
+
+.dry-run-extract-chip {
+  padding: 0.14rem 0.44rem;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-elevated);
+  color: var(--brand-accent);
+  font-size: 0.72rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  cursor: pointer;
+}
+
+.dry-run-extract-chip:hover:not(:disabled) {
+  border-color: var(--brand-accent);
+  background: var(--surface-card);
 }
 
 .var-chip-bar {
@@ -2319,6 +2586,15 @@ textarea.control-input {
   }
 
   .studio-step-header-grid,
+  .studio-auth-top-grid,
+  .studio-auth-body-grid,
+  .auth-two-col,
+  .auth-three-col,
+  .auth-form-field-row,
+  .setup-step-head,
+  .setup-step-target-row,
+  .setup-extractor-row,
+  .extractor-main-row,
   .extractor-row,
   .json-check-row,
   .init-var-row {

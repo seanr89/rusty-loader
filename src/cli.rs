@@ -126,6 +126,55 @@ pub struct Cli {
     /// Keep the GUI dashboard server running after completion until Ctrl+C
     #[arg(long = "gui-keep-alive", default_value_t = false)]
     pub gui_keep_alive: bool,
+
+    /// Token acquisition endpoint URL (absolute or relative to target origin / scenario base URL)
+    #[arg(long = "auth-url")]
+    pub auth_url: Option<String>,
+
+    /// HTTP method for token acquisition requests
+    #[arg(long = "auth-method", default_value = "POST", ignore_case = true)]
+    pub auth_method: HttpMethod,
+
+    /// Header for token acquisition requests, repeatable (e.g. --auth-header "Accept: application/json")
+    #[arg(long = "auth-header")]
+    pub auth_header: Vec<String>,
+
+    /// Body for token acquisition requests as raw JSON or '@path/to/file'
+    #[arg(long = "auth-body")]
+    pub auth_body: Option<String>,
+
+    /// Form URL-encoded field for token acquisition requests, repeatable (KEY=VALUE)
+    #[arg(long = "auth-form")]
+    pub auth_form: Vec<String>,
+
+    /// JSONPath expression to extract the access token from the auth response
+    #[arg(long = "auth-json-path", default_value = "$.access_token")]
+    pub auth_json_path: String,
+
+    /// Optional JSONPath expression to extract token TTL in seconds (e.g. $.expires_in)
+    #[arg(long = "auth-expires-in-path")]
+    pub auth_expires_in_path: Option<String>,
+
+    /// Token ownership scope across virtual users (shared or per-vu)
+    #[arg(long = "auth-scope", default_value = "shared", ignore_case = true)]
+    pub auth_scope: CliAuthScope,
+
+    /// Custom HTTP header name for injecting the acquired token (default: Authorization Bearer)
+    #[arg(long = "auth-header-name")]
+    pub auth_header_name: Option<String>,
+
+    /// Optional token prefix when using --auth-header-name (e.g. "Bearer " or "Token ")
+    #[arg(long = "auth-prefix")]
+    pub auth_prefix: Option<String>,
+}
+
+/// Token acquisition scope selected via `--auth-scope`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
+#[clap(rename_all = "kebab-case")]
+pub enum CliAuthScope {
+    #[default]
+    Shared,
+    PerVu,
 }
 
 /// Supported HTTP methods for load testing.

@@ -11,11 +11,14 @@ use chrono::Utc;
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 
+use crate::auth::{redact_auth_config, AuthBodyMode, AuthScope, TokenInjection};
 use crate::cli::HttpMethod;
 use crate::config::{
     is_sensitive_header, redact_config_input, sanitize_url, BenchmarkConfigInput, BodyMode,
 };
-use crate::scenario::RequestMode;
+use crate::scenario::{
+    is_sensitive_var_name, sanitize_url_string_preserving_templates, ExtractorSource, RequestMode,
+};
 
 /// Maximum number of recent run configurations retained in local storage.
 pub const MAX_RECENT_CONFIGS: usize = 20;
@@ -426,6 +429,123 @@ pub fn format_cli_command(input: &BenchmarkConfigInput, redact_secrets: bool) ->
                         parts.push(format!("--body {}", shell_quote(&format!("@{trimmed}"))));
                     }
                 }
+            }
+        }
+    }
+
+    let auth_opt = input
+        .auth
+        .as_ref()
+        .or_else(|| input.scenario.as_ref().and_then(|s| s.auth.as_ref()))
+        .filter(|a| a.enabled);
+    if let Some(raw_auth) = auth_opt {
+        let auth_storage;
+        let auth = if redact_secrets {
+            auth_storage = redact_auth_config(raw_auth);
+            &auth_storage
+        } else {
+            raw_auth
+        };
+
+        let auth_url = if redact_secrets {
+            sanitize_url_string_preserving_templates(&auth.url)
+        } else {
+            auth.url.trim().to_string()
+        };
+        if !auth_url.is_empty() {
+            parts.push(format!("--auth-url {}", shell_quote(&auth_url)));
+        }
+        if auth.method != HttpMethod::Post {
+            parts.push(format!("--auth-method {}", auth.method));
+        }
+        for hdr in &auth.headers {
+            if !hdr.enabled || hdr.name.trim().is_empty() {
+                continue;
+            }
+            let name = hdr.name.trim();
+            let value = if redact_secrets && is_sensitive_header(name) && !hdr.value.is_empty() {
+                "[REDACTED]"
+            } else {
+                hdr.value.trim()
+            };
+            parts.push(format!(
+                "--auth-header {}",
+                shell_quote(&format!("{name}: {value}"))
+            ));
+        }
+
+        match auth.body_mode {
+            AuthBodyMode::None => {}
+            AuthBodyMode::RawJson => {
+                if let Some(ref body) = auth.body {
+                    if !body.is_empty() {
+                        parts.push(format!("--auth-body {}", shell_quote(body)));
+                    }
+                }
+            }
+            AuthBodyMode::FormUrlEncoded => {
+                for field in &auth.form_fields {
+                    if !field.enabled || field.key.trim().is_empty() {
+                        continue;
+                    }
+                    let key = field.key.trim();
+                    let val = if redact_secrets
+                        && (field.sensitive || is_sensitive_var_name(key))
+                        && !field.value.is_empty()
+                    {
+                        "[REDACTED]"
+                    } else {
+                        field.value.as_str()
+                    };
+                    parts.push(format!(
+                        "--auth-form {}",
+                        shell_quote(&format!("{key}={val}"))
+                    ));
+                }
+            }
+            AuthBodyMode::File => {
+                if let Some(ref path) = auth.body_file {
+                    let p = path.to_string_lossy();
+                    let trimmed = p.trim();
+                    if !trimmed.is_empty() {
+                        parts.push(format!(
+                            "--auth-body {}",
+                            shell_quote(&format!("@{trimmed}"))
+                        ));
+                    }
+                }
+            }
+        }
+
+        if let ExtractorSource::JsonPath { ref path } = auth.token_source {
+            if path.trim() != "$.access_token" && !path.trim().is_empty() {
+                parts.push(format!("--auth-json-path {}", shell_quote(path.trim())));
+            }
+        }
+        if let Some(ref exp_path) = auth.expiry.expires_in_path {
+            if !exp_path.trim().is_empty() {
+                parts.push(format!(
+                    "--auth-expires-in-path {}",
+                    shell_quote(exp_path.trim())
+                ));
+            }
+        }
+        if auth.scope == AuthScope::PerVu {
+            parts.push("--auth-scope per-vu".to_string());
+        }
+        if let TokenInjection::CustomHeader {
+            ref header_name,
+            ref prefix,
+        } = auth.injection
+        {
+            if !header_name.trim().is_empty() {
+                parts.push(format!(
+                    "--auth-header-name {}",
+                    shell_quote(header_name.trim())
+                ));
+            }
+            if !prefix.is_empty() {
+                parts.push(format!("--auth-prefix {}", shell_quote(prefix)));
             }
         }
     }

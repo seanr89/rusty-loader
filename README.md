@@ -14,6 +14,8 @@ High-performance, concurrent command-line HTTP/REST API load testing tool writte
 
 - **High-Concurrency Virtual Users (50+ Default):** Spawns lightweight asynchronous Tokio worker tasks sharing a connection-pooled HTTP client, sustaining high-concurrency workloads (defaulting to 50 VUs) with minimal CPU and memory overhead (`~20–30 MB` RSS).
 - **Zero-GC Latency Fidelity:** Eliminates runtime garbage-collection pauses and records request round-trip latencies (`Instant::now()` through full response body drain) into a 3-significant-figure `hdrhistogram::Histogram<u64>` spanning `1 µs` to `60,000 ms`.
+- **Dynamic Access Token Acquisition & Single-Flight Refresh:** Acquire OAuth2 / JWT access tokens automatically (`--auth-url`, `--auth-form`, `--auth-body`, or JSON config) in `run_shared` or `per_vu` scope, inject tokens as `BearerHeader`, `CustomHeader`, `QueryParam`, or `{{access_token}}` variables, and coordinate proactive TTL refreshes plus generation-coalesced `401` single-flight retries without auth storms or skewing target latency histograms.
+- **Scoped Pre-Run Setup & Cross-Request ID Propagation:** Run `RunSetup` steps once before workers spawn and `VuSetup` steps once per VU (preserving setup IDs across iterations), extract IDs via `JsonPath`, `Header`, `Cookie`, `StatusCode`, bounded `Regex` capture groups, or `JsonList` (`[*]`) array fan-out (`by_vu_id`, `round_robin`, `random`, `first`, `index`), and validate cross-phase lineage with `--review` and `--dry-run`.
 - **Connection Reuse & Socket Optimization:** Configures `reqwest::Client` with `pool_max_idle_per_host(concurrency)`, `tcp_nodelay(true)`, `tcp_keepalive(60s)`, and disabled automatic redirects (`Policy::none()`) to prevent ephemeral port exhaustion and `TIME_WAIT` socket churn.
 - **Linear Ramp-Up Orchestration:** Supports staggered worker spawning (`--ramp-up`) at $\Delta t = \frac{\text{ramp\_up}}{\text{concurrency}}$ intervals to smoothly warm up target services.
 - **Live Terminal Telemetry & Summary Tables:** Displays a flicker-free `indicatif` progress bar with real-time 10 Hz sliding-window RPS and error counts, followed by color-coded `comfy-table` reports.
@@ -64,12 +66,14 @@ High-performance, concurrent command-line HTTP/REST API load testing tool writte
 
 | Module | Path | Responsibility |
 | :--- | :--- | :--- |
+| **Auth** | `src/auth.rs` | `TokenManager`, isolated `auth_client`, single-flight `TokenSlot` refresh & `401` coalescing, `execute_auth_test()`, and secret redaction |
 | **Changelog** | `src/changelog.rs` | Compile-time embedded `CHANGELOG.md` (`include_str!`), release parser, and `/api/about` + `/api/changelog` models |
-| **CLI** | `src/cli.rs` | `clap` derive parser, HTTP method enum, `--changelog` flag, human-friendly duration/timeout/header parsers |
-| **Config** | `src/config.rs` | Validated `BenchmarkConfig` builder, URL/scheme checks, and `@file` body payload resolution |
+| **CLI** | `src/cli.rs` | `clap` derive parser, HTTP method enum, `--auth-*` flags, `--changelog` flag, human-friendly duration/timeout/header parsers |
+| **Config** | `src/config.rs` | Validated `BenchmarkConfig` builder, URL/scheme checks, `@file` body payload resolution, and auth/setup validation & redaction |
 | **Client** | `src/client.rs` | `HttpClientFactory` tuning `reqwest::Client` connection pools and TCP socket options |
 | **OS** | `src/os/` | Non-blocking `libc::getrlimit(RLIMIT_NOFILE)` inspection, soft-limit auto-raise, and `ulimit -n` warnings |
-| **Presets** | `src/presets.rs` | Local saved preset & recent configuration store (`presets.json` with `0600` permissions) and CLI formatter |
+| **Presets** | `src/presets.rs` | Local saved preset & recent configuration store (`presets.json` with `0600` permissions) and redacted CLI formatter |
+| **Scenario** | `src/scenario/` | Multi-step sequence & `RunSetup`/`VuSetup` compiler, `Regex`/`JsonList` extractors, cross-phase lineage review, and redacted 1-VU dry-run |
 | **Engine** | `src/engine/` | `TestController`, staggered worker spawner, `Worker` execution loop, and `SIGINT` handler |
 | **Metrics** | `src/metrics/` | `MetricEvent`, lockless `LiveCounters`, `LatencyHistogram`, `TelemetryHub`, and `MetricsCollector` |
 | **GUI** | `src/gui/` | Feature-gated (`gui`) embedded `axum` monitoring dashboard, multi-run `RunManager`, session-auth REST/SSE API, and offline SPA assets |
@@ -159,6 +163,19 @@ Usage: rusty-loader [OPTIONS] --url <URL>
 | `-b` | `--body <BODY\|@FILE>` | `None` | Raw request body string or file path prefixed with `@` (e.g., `@payload.json`) |
 | `-t` | `--timeout <TIMEOUT>` | `5000ms` | Per-request timeout (`100ms`, `5s`, or raw milliseconds `2000`) |
 | | `--ramp-up <DURATION>` | `0s` | Ramp-up time to linearly spawn workers up to `--concurrency` (`10s`, `1m`, or raw seconds) |
+| | `--scenario <PATH>` | `None` | Path to a multi-step sequence / setup scenario JSON file (does not require `--url`) |
+| | `--review` | `false` | Validate config, auth, and cross-phase variable lineage without sending traffic |
+| | `--dry-run` | `false` | Execute a 1-VU, 1-iteration trace (`Auth → RunSetup → VuSetup → Iteration`) with secrets redacted |
+| | `--auth-url <URL>` | `None` | Token acquisition endpoint URL (enables dynamic auth when specified) |
+| | `--auth-method <METHOD>` | `POST` | HTTP method for the token endpoint (`GET`, `POST`, `PUT`, etc.) |
+| | `--auth-header <NAME:VALUE>` | `[]` | Custom header for the token request; repeatable |
+| | `--auth-body <BODY\|@FILE>` | `None` | Raw JSON/text body or `@file` path for the token request |
+| | `--auth-form <KEY=VALUE>` | `[]` | `application/x-www-form-urlencoded` field for the token request; repeatable |
+| | `--auth-json-path <JSONPATH>` | `$.access_token` | JSONPath expression used to extract the access token |
+| | `--auth-expires-in-path <JSONPATH>` | `None` | JSONPath expression for numeric token TTL in seconds (e.g., `$.expires_in`) |
+| | `--auth-scope <SCOPE>` | `shared` | Token sharing scope: `shared` (one run-wide token) or `per-vu` (one token per VU) |
+| | `--auth-header-name <NAME>` | `None` | Inject the token in a custom header instead of `Authorization: Bearer` |
+| | `--auth-prefix <PREFIX>` | `""` | Optional prefix prepended to the custom auth header value |
 | | `--output-json <PATH>` | `None` | Optional file path to export the full JSON benchmark report |
 | | `--output-csv <PATH>` | `None` | Optional file path to export chronological `250ms` ticks + cumulative summary CSV |
 | | `--output-pdf <PATH>` | `None` | Optional file path to export an offline PDF executive summary & telemetry charts report |
@@ -239,6 +256,36 @@ rusty-loader \
   --output-pdf artifacts/report.pdf
 ```
 
+### 6. Authenticated Single-Request Benchmark with Dynamic OAuth2 Token Acquisition
+Fetch an access token once before workers spawn (`--auth-scope shared`, or `per-vu` for one token per VU), automatically inject `Authorization: Bearer <token>`, proactively refresh before `$.expires_in` expires, and coalesce `401` retries across concurrent VUs:
+
+```bash
+rusty-loader \
+  --url "https://api.example.com/v1/orders" \
+  --method POST \
+  --header "Content-Type: application/json" \
+  --body '{"sku":"sku-100","qty":1}' \
+  --auth-url "https://auth.example.com/oauth/token" \
+  --auth-form "grant_type=client_credentials" \
+  --auth-form "client_id=load-runner" \
+  --auth-form "client_secret=super-secret" \
+  --auth-json-path "$.access_token" \
+  --auth-expires-in-path "$.expires_in" \
+  --auth-scope shared \
+  --concurrency 50 \
+  --duration 60s
+```
+
+Use `--review` or `--dry-run` with Single-Request `--auth-*` flags (or JSON `setup_steps`) to verify variable lineage and inspect a redacted 1-VU trace before launching full traffic:
+
+```bash
+rusty-loader \
+  --url "https://api.example.com/v1/orders" \
+  --auth-url "https://auth.example.com/oauth/token" \
+  --auth-form "grant_type=client_credentials" \
+  --dry-run
+```
+
 ---
 
 ## macOS Desktop UI & Interactive Workbench (`--desktop` / `--ui-serve`)
@@ -256,8 +303,8 @@ rusty-loader --desktop --url "https://api.example.com/v1/ping" --concurrency 50 
 rusty-loader --ui-serve --gui-open
 ```
 
-- **Configuration Builder & Presets:** Configure target URL, HTTP method, concurrency, duration, ramp-up, timeout, repeatable headers (with masked sensitive values), and inline/file payloads via a native macOS file picker. Save and select reusable presets or recent runs stored with `0600` permissions at `~/Library/Application Support/rusty-loader/presets.json` (overridable via `RUSTY_LOADER_CONFIG_DIR`).
-- **Sequence Studio (Ordered Multi-Step API Sequences):** Switch from **Live Monitor** to the full-width **Sequence Studio** screen in the top bar (or click **Convert to Multi-Step Sequence…**) to build, reorder, review, dry-run (1 VU with secret redaction), import/export JSON, and benchmark stacked user journeys (`Login` → `Create` → `Checkout`).
+- **Configuration Builder & Presets:** Configure target URL, HTTP method, concurrency, duration, ramp-up, timeout, repeatable headers (with masked sensitive values), inline/file payloads via a native macOS file picker, **Authentication (Access Token)** (`#cfg-auth-details`, including **Test Token Request** via `POST /api/auth/test`), and **Pre-Run Setup Steps** (`#cfg-setup-details` with variable chip insertion). Save and select reusable presets or recent runs stored with `0600` permissions at `~/Library/Application Support/rusty-loader/presets.json` (overridable via `RUSTY_LOADER_CONFIG_DIR`) with automatic secret redaction.
+- **Sequence Studio (Ordered Multi-Step API Sequences):** Switch from **Live Monitor** to the full-width **Sequence Studio** screen in the top bar (or click **Convert to Multi-Step Sequence…**) to configure shared **Authentication (Access Token)** (`#studio-auth-details`), split **Pre-Run Setup (`Run Setup` / `Per-VU Setup`)** and **Load Sequence (`Every Iteration`)** pipelines, toggle per-step `Use Auth Token` (`use_auth`), edit `Regex` capture-group and `JsonList` wildcard extractors with optional `fallback` values, wire variables via **`Use in Next Step →`** or dry-run **`+ Extract Field`**, review cross-phase lineage, dry-run (`Auth → RunSetup → VuSetup → Iteration` with secret redaction), import/export JSON, and benchmark stacked user journeys (`Login` → `Create` → `Checkout`).
 - **History & Configurations Workspace:** Switch to **History & Configurations** in the top bar (`--desktop`, `--ui-serve`, and read-only `--gui`) to browse persisted run statuses (**Completed**, **Stopped**, **Failed**) saved with `0600` atomic writes alongside `presets.json` in `run_history.json`, filter/search runs, inspect or compare any two runs, export **JSON** / **CSV** / **PDF** reports for any historical run (including runs restored across restarts), promote recent configurations into saved presets, and delete individual items or bulk-clear run history / recent configurations with inline confirmation without affecting active runs.
 - **Multi-Run Telemetry & Clear View:** Start and gracefully stop sequential runs (`Cmd+Enter` / `Cmd+.`) while streaming real-time KPIs, Canvas 2D charts (throughput/VUs, windowed HDR latency percentiles, status/error classes), per-step & journey completion tables, and cumulative HDR summaries. Use the **KPI Refresh** selector (**Live** / **5s** / **10s**, persisted in `localStorage`) to control how often **Live Throughput** and **Window Latency (p50 / p95 / p99)** update without altering `250ms` chart or export fidelity, and click **Clear View** on the Live Monitor toolbar to return the telemetry view to an idle state without deleting saved configurations or run history.
 - **Offline About & Filterable Changelog:** Click **About** in the header (available across `--desktop`, `--ui-serve`, and `--gui`) to view the installed version, runtime platform metadata, highlighted release notes, and the full embedded changelog (`CHANGELOG.md`) with category, release, scope, `#issue`, and keyword filtering—or run `rusty-loader --changelog` in the CLI.
@@ -265,15 +312,15 @@ rusty-loader --ui-serve --gui-open
 
 ---
 
-## Ordered Multi-Step API Sequences (`--scenario`)
+## Ordered Multi-Step API Sequences (`--scenario`), Setup Phases & ID Propagation
 
-Model deterministic user journeys where each Virtual User executes an ordered set of API calls, passes dynamic values extracted from responses (`JSONPath`, `Header`, `Set-Cookie`, `StatusCode`) into downstream `{{var}}` templates, and tracks both per-step and end-to-end journey latencies.
+Model deterministic user journeys where each Virtual User executes an ordered set of API calls, acquires/refreshes access tokens via a dedicated `auth` provider, runs pre-load `RunSetup` (once per run) and `VuSetup` (once per VU, persisted across iterations) steps, passes dynamic values extracted from responses (`JsonPath`, `Header`, `Cookie`, `StatusCode`, `Regex`, `JsonList`) into downstream `{{var}}` templates, and tracks both per-step and end-to-end journey latencies.
 
 ```bash
-# Review step ordering, variable dependencies, and failure policies without sending traffic
+# Review step ordering, auth config, cross-phase variable lineage, and failure policies without sending traffic
 rusty-loader --scenario checkout_flow.json --review
 
-# Run a 1-VU, 1-iteration trace with sensitive tokens and headers redacted
+# Run a 1-VU trace (Auth -> RunSetup -> VuSetup -> Iteration) with tokens and sensitive headers redacted
 rusty-loader --scenario checkout_flow.json --dry-run
 
 # Execute the sequence with CLI concurrency/duration overrides and export reports
@@ -283,7 +330,14 @@ rusty-loader --scenario checkout_flow.json -c 100 -d 60s --output-json report.js
 rusty-loader --desktop --scenario checkout_flow.json
 ```
 
-For full schema details, endpoint configuration rules, and architecture notes, see [plan/ordered_api_sequences.md](./plan/ordered_api_sequences.md).
+### Scoped Lifecycle & Enhanced Extractors (`Regex` & `JsonList`)
+1. **Execution Phases:** `initial_variables` → `RunShared` Auth (before `start_time`) → `RunSetup` steps (once before workers spawn; fail-fast on `AbortIteration`) → `PerVu` Auth & `VuSetup` steps (once per VU; extracted IDs persist across all iterations) → `Iteration` steps (`1..N`) or Single-Request target.
+2. **Per-Step Auth Opt-Out:** Set `"use_auth": false` on public/unauthenticated steps (e.g., health checks or login steps) so injected bearer/custom auth headers are skipped cleanly.
+3. **`Regex` Extractor:** Extract IDs embedded in `body`, `header`, or `json_path` strings using bounded capture groups (default `group: 1`, e.g., extracting `ord_98765` from `Location: /v1/orders/(ord_[a-zA-Z0-9]+)`), with an optional `fallback` when `required: false`.
+4. **`JsonList` Extractor:** Traverse wildcard arrays (`[*]`, e.g., `$.data.items[*].id`) and distribute returned IDs across VUs and iterations using `first`, `index`, `by_vu_id`, `round_robin`, or `random` selection modes.
+5. **Telemetry Isolation & Secret Redaction:** `RunShared` auth and `RunSetup` requests do not pollute target load latency/RPS histograms; `BenchmarkStats` tracks `auth_acquisitions`, `auth_refreshes`, `auth_failures`, and `setup_steps_executed`, while `presets.json`, `run_history.json`, `--dry-run`, `/api/meta`, and JSON/CSV/PDF exports redact auth credentials, sensitive form fields/bodies, and acquired tokens.
+
+For full schema details, endpoint configuration rules, and architecture notes, see [plan/ordered_api_sequences.md](./plan/ordered_api_sequences.md) and [plan/auth_token_and_id_propagation.md](./plan/auth_token_and_id_propagation.md).
 - **Security:** Interactive endpoints require a per-session random token (`X-RL-Session` header / `HttpOnly` cookie), bind to loopback by default, and redact sensitive headers and URL credentials in run history and exports.
 - **Build Feature Flags:**
   - Default (`gui` + `desktop` on macOS): `cargo build --release`
@@ -328,7 +382,8 @@ rusty-loader --url "https://api.example.com/v1/ping" --concurrency 50 --duration
 | Endpoint | Method | Description |
 | :--- | :--- | :--- |
 | `/` | `GET` | Self-contained HTML/CSS/Canvas 2D dashboard SPA (works offline) |
-| `/api/meta` | `GET` | Sanitized run configuration (`url`, `method`, `concurrency`, `phase`, redacted `headers`) |
+| `/api/meta` | `GET` | Sanitized run configuration (`url`, `method`, `concurrency`, `phase`, redacted `headers`, redacted `auth` summary, `setup_step_count`) |
+| `/api/auth/test` | `POST` | Executes a bounded 1-shot token acquisition test in interactive mode and returns redacted token metadata (`X-RL-Session` required) |
 | `/api/about` | `GET` | Application name, current version (`CARGO_PKG_VERSION`), and latest versioned release entry |
 | `/api/changelog` | `GET` | Structured release list and raw embedded `CHANGELOG.md` markdown |
 | `/api/history` | `GET` | Chronological ring buffer of historical `TelemetrySnapshot` ticks (`t = 0` hydration) |

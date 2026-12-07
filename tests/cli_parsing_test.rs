@@ -4,10 +4,17 @@ use std::time::Duration;
 
 use clap::Parser;
 use reqwest::Method;
-use rusty_loader::cli::{parse_duration, parse_header, parse_timeout, Cli, HttpMethod};
-use rusty_loader::config::{BenchmarkConfig, ConfigError, GuiConfig};
+use rusty_loader::auth::{AuthBodyMode, AuthScope, TokenInjection};
+use rusty_loader::cli::{
+    parse_duration, parse_header, parse_timeout, Cli, CliAuthScope, HttpMethod,
+};
+use rusty_loader::config::{auth_input_from_cli, BenchmarkConfig, ConfigError, GuiConfig};
+use rusty_loader::scenario::{parse_scenario_json, ExtractorSource, StepLifecyclePhase};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::process::Command;
 use tempfile::NamedTempFile;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 #[test]
 fn test_default_values() {
@@ -435,4 +442,202 @@ fn test_csv_and_pdf_output_flags_parsing() {
         config.output_pdf,
         Some(PathBuf::from("artifacts/report.pdf"))
     );
+}
+
+#[test]
+fn test_auth_cli_flags_parsing_and_config_conversion() {
+    let cli = Cli::try_parse_from([
+        "rusty-loader",
+        "--url",
+        "https://api.example.com/v1/orders",
+        "--auth-url",
+        "https://auth.example.com/oauth/token",
+        "--auth-method",
+        "post",
+        "--auth-header",
+        "Accept: application/json",
+        "--auth-form",
+        "grant_type=client_credentials",
+        "--auth-form",
+        "client_secret=cli-form-secret",
+        "--auth-json-path",
+        "$.data.token",
+        "--auth-expires-in-path",
+        "$.data.expires_in",
+        "--auth-scope",
+        "per-vu",
+        "--auth-header-name",
+        "X-Auth-Token",
+        "--auth-prefix",
+        "Token ",
+    ])
+    .expect("CLI should parse --auth-* flags");
+
+    assert_eq!(
+        cli.auth_url.as_deref(),
+        Some("https://auth.example.com/oauth/token")
+    );
+    assert_eq!(cli.auth_method, HttpMethod::Post);
+    assert_eq!(cli.auth_scope, CliAuthScope::PerVu);
+
+    let auth = auth_input_from_cli(&cli)
+        .expect("auth flags should parse")
+        .expect("auth config populated from CLI");
+    assert!(auth.enabled);
+    assert_eq!(auth.url, "https://auth.example.com/oauth/token");
+    assert_eq!(auth.body_mode, AuthBodyMode::FormUrlEncoded);
+    assert_eq!(auth.form_fields.len(), 2);
+    assert!(!auth.form_fields[0].sensitive);
+    assert!(auth.form_fields[1].sensitive);
+    assert_eq!(
+        auth.token_source,
+        ExtractorSource::JsonPath {
+            path: "$.data.token".to_string()
+        }
+    );
+    assert_eq!(
+        auth.expiry.expires_in_path.as_deref(),
+        Some("$.data.expires_in")
+    );
+    assert_eq!(auth.scope, AuthScope::PerVu);
+    assert_eq!(
+        auth.injection,
+        TokenInjection::CustomHeader {
+            header_name: "X-Auth-Token".to_string(),
+            prefix: "Token ".to_string(),
+        }
+    );
+
+    BenchmarkConfig::from_cli(cli).expect("CLI auth config should compile cleanly");
+}
+
+#[test]
+fn test_auth_cli_body_file_and_bare_scenario_normalization() {
+    let mut temp_file = NamedTempFile::new().expect("temp auth body file");
+    write!(temp_file, r#"{{"api_key":"file-secret-key"}}"#).expect("write auth body");
+    let body_arg = format!("@{}", temp_file.path().display());
+
+    let cli = Cli::try_parse_from([
+        "rusty-loader",
+        "--url",
+        "https://api.example.com/v1/items",
+        "--auth-url",
+        "/oauth/token",
+        "--auth-body",
+        &body_arg,
+    ])
+    .expect("CLI should parse --auth-body @file");
+
+    let cfg = BenchmarkConfig::from_cli(cli).expect("auth @file config should validate");
+    let compiled_auth = cfg.auth.expect("compiled auth should exist");
+    assert_eq!(compiled_auth.scope, AuthScope::RunShared);
+
+    // Bare scenario JSON with auth + setup_steps normalizes into BenchmarkConfigInput
+    let bare_json = r#"{
+        "name": "Bare Auth Scenario",
+        "base_url": "https://api.example.com",
+        "auth": {
+            "enabled": true,
+            "method": "POST",
+            "url": "/oauth/token",
+            "body_mode": "raw_json",
+            "body": "{\"grant_type\":\"client_credentials\"}"
+        },
+        "setup_steps": [
+            {
+                "id": "seed",
+                "name": "Seed Project",
+                "method": "POST",
+                "url": "/v1/projects"
+            },
+            {
+                "id": "vu_seed",
+                "name": "VU Session",
+                "phase": "vu_setup",
+                "method": "POST",
+                "url": "/v1/sessions"
+            }
+        ],
+        "steps": [
+            {
+                "id": "work",
+                "name": "Work",
+                "method": "GET",
+                "url": "/v1/work"
+            }
+        ]
+    }"#;
+
+    let parsed = parse_scenario_json(bare_json).expect("bare scenario with auth+setup parses");
+    assert!(parsed.auth.as_ref().is_some_and(|a| a.enabled));
+    assert_eq!(parsed.setup_steps.len(), 2);
+    assert_eq!(parsed.setup_steps[0].phase, StepLifecyclePhase::RunSetup);
+    assert_eq!(parsed.setup_steps[1].phase, StepLifecyclePhase::VuSetup);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_single_request_cli_review_and_dry_run_with_auth() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/oauth/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "access_token": "single-cli-secret-token-xyz",
+            "expires_in": 600
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/orders"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("ok"))
+        .mount(&server)
+        .await;
+
+    let target_url = format!("{}/v1/orders", server.uri());
+    let auth_url = format!("{}/oauth/token", server.uri());
+
+    let review_out = Command::new(env!("CARGO_BIN_EXE_rusty-loader"))
+        .args([
+            "--url",
+            &target_url,
+            "--auth-url",
+            &auth_url,
+            "--auth-form",
+            "grant_type=client_credentials",
+            "--auth-form",
+            "client_secret=super-cli-secret",
+            "--review",
+        ])
+        .output()
+        .expect("run single-request --review");
+    assert!(
+        review_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&review_out.stderr)
+    );
+    let review_stdout = String::from_utf8_lossy(&review_out.stdout);
+    assert!(review_stdout.contains("VALID"));
+
+    let dry_out = Command::new(env!("CARGO_BIN_EXE_rusty-loader"))
+        .args([
+            "--url",
+            &target_url,
+            "--auth-url",
+            &auth_url,
+            "--auth-form",
+            "grant_type=client_credentials",
+            "--auth-form",
+            "client_secret=super-cli-secret",
+            "--dry-run",
+        ])
+        .output()
+        .expect("run single-request --dry-run");
+    assert!(
+        dry_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&dry_out.stderr)
+    );
+    let dry_stdout = String::from_utf8_lossy(&dry_out.stdout);
+    assert!(dry_stdout.contains("1-VU Dry-Run Trace (COMPLETED)"));
+    assert!(!dry_stdout.contains("single-cli-secret-token-xyz"));
+    assert!(!dry_stdout.contains("super-cli-secret"));
 }

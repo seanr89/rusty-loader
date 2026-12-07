@@ -48,6 +48,9 @@ fn redacted_test_config(raw_url: &str) -> BenchmarkConfig {
         output_csv: None,
         output_pdf: None,
         scenario: None,
+        auth: None,
+        single_target: None,
+        setup: None,
     }
 }
 
@@ -90,6 +93,10 @@ fn sample_stats(with_errors: bool) -> BenchmarkStats {
         status_distribution,
         error_breakdown,
         scenario_stats: None,
+        auth_acquisitions: 0,
+        auth_refreshes: 0,
+        auth_failures: 0,
+        setup_steps_executed: 0,
     }
 }
 
