@@ -9,6 +9,7 @@ pub mod engine;
 #[cfg(feature = "gui")]
 pub mod gui;
 pub mod metrics;
+pub mod openapi;
 pub mod os;
 pub mod presets;
 pub mod reporter;

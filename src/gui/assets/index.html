@@ -186,6 +186,7 @@
               <button id="preset-save-btn" type="button" class="btn btn-secondary btn-sm">Save</button>
               <button id="preset-save-as-btn" type="button" class="btn btn-secondary btn-sm">Save As</button>
               <button id="preset-delete-btn" type="button" class="btn btn-secondary btn-sm" disabled>Delete</button>
+              <button id="sidebar-import-openapi-btn" type="button" class="btn btn-secondary btn-sm">Import OpenAPI&hellip;</button>
             </div>
             <div id="preset-delete-confirm" class="inline-confirm" hidden>
               <span>Delete selected preset?</span>
@@ -860,6 +861,7 @@
             <button id="studio-new-btn" type="button" class="btn btn-secondary btn-sm">New Sequence</button>
             <button id="studio-save-btn" type="button" class="btn btn-secondary btn-sm">Save Preset</button>
             <button id="studio-save-as-btn" type="button" class="btn btn-secondary btn-sm">Save As</button>
+            <button id="studio-import-openapi-btn" type="button" class="btn btn-secondary btn-sm">Import OpenAPI&hellip;</button>
             <button id="studio-import-btn" type="button" class="btn btn-secondary btn-sm">Import JSON</button>
             <button id="studio-export-btn" type="button" class="btn btn-secondary btn-sm">Export JSON</button>
             <input id="studio-import-file-input" type="file" accept="application/json,.json" hidden>
@@ -1634,6 +1636,156 @@
           </div>
         </section>
       </div>
+    </div>
+  </dialog>
+
+  <dialog id="openapi-dialog" class="about-dialog openapi-dialog" closedby="any" aria-labelledby="openapi-dialog-title">
+    <div class="about-dialog-inner openapi-dialog-inner">
+      <header class="about-dialog-header">
+        <div>
+          <div class="about-title-row">
+            <h2 id="openapi-dialog-title">Import OpenAPI Specification</h2>
+            <span id="openapi-spec-version-pill" class="badge badge-idle">OpenAPI 3.0 / 3.1</span>
+          </div>
+          <p class="panel-subtitle">
+            Discover endpoints, parameters, auth headers, and JSON payloads from JSON or YAML specifications
+          </p>
+        </div>
+        <form method="dialog">
+          <button type="submit" value="close" class="btn btn-secondary">Close</button>
+        </form>
+      </header>
+
+      <div class="about-dialog-body openapi-dialog-body">
+        <div class="openapi-source-bar">
+          <div class="button-group">
+            <button id="openapi-choose-file-btn" type="button" class="btn btn-primary btn-sm" autofocus>
+              Choose OpenAPI File&hellip;
+            </button>
+            <button id="openapi-toggle-paste-btn" type="button" class="btn btn-secondary btn-sm" aria-expanded="false" aria-controls="openapi-paste-panel">
+              Paste JSON / YAML
+            </button>
+            <input id="openapi-file-input" type="file" accept=".json,.yaml,.yml,application/json,text/yaml,application/yaml" hidden>
+          </div>
+          <span id="openapi-source-meta" class="panel-meta">No specification loaded</span>
+        </div>
+
+        <div id="openapi-paste-panel" class="openapi-paste-panel" hidden>
+          <div class="field">
+            <label for="openapi-paste-input">Paste OpenAPI 3.0 / 3.1 JSON or YAML</label>
+            <textarea id="openapi-paste-input" rows="6" class="control-input mono" placeholder="openapi: 3.0.3&#10;info:&#10;  title: Orders API&#10;  version: 1.0.0"></textarea>
+          </div>
+          <div class="button-group">
+            <button id="openapi-parse-paste-btn" type="button" class="btn btn-primary btn-sm">Inspect Specification</button>
+            <button id="openapi-cancel-paste-btn" type="button" class="btn btn-secondary btn-sm">Cancel</button>
+          </div>
+        </div>
+
+        <div id="openapi-error-banner" class="notice-banner notice-error" hidden role="alert"></div>
+
+        <details id="openapi-warnings-details" class="auto-export-details" hidden>
+          <summary>
+            <span>Non-Fatal Import Warnings</span>
+            <span id="openapi-warnings-count" class="badge badge-ramping">0</span>
+          </summary>
+          <ul id="openapi-warnings-list" class="openapi-warnings-list"></ul>
+        </details>
+
+        <div id="openapi-workspace" class="openapi-workspace" hidden>
+          <div class="openapi-meta-strip">
+            <div>
+              <strong id="openapi-spec-title">--</strong>
+              <span id="openapi-spec-auth-summary" class="panel-subtitle"></span>
+            </div>
+            <span id="openapi-ops-count-meta" class="panel-meta">0 operations</span>
+          </div>
+
+          <div class="openapi-options-grid">
+            <div class="field">
+              <label for="openapi-server-select">Target Server</label>
+              <select id="openapi-server-select" class="control-input"></select>
+            </div>
+            <div class="field">
+              <label for="openapi-base-url-input">Base URL Override</label>
+              <input id="openapi-base-url-input" type="text" class="control-input mono" placeholder="api.example.com/v1">
+            </div>
+            <div class="openapi-checkbox-stack">
+              <label class="check-toggle-label">
+                <input id="openapi-include-optional" type="checkbox">
+                Include optional query &amp; header params
+              </label>
+              <label class="check-toggle-label">
+                <input id="openapi-generate-bodies" type="checkbox" checked>
+                Generate example request bodies
+              </label>
+            </div>
+          </div>
+
+          <div id="openapi-server-vars" class="openapi-server-vars" hidden></div>
+
+          <div class="openapi-picker-grid">
+            <section class="openapi-catalog-col" aria-label="Discovered OpenAPI Operations">
+              <div class="openapi-filter-bar">
+                <div class="field openapi-search-field">
+                  <label for="openapi-op-search">Search Endpoints</label>
+                  <input id="openapi-op-search" type="search" class="control-input" placeholder="Path, summary, or operationId">
+                </div>
+                <div class="field">
+                  <label for="openapi-tag-filter">Tag</label>
+                  <select id="openapi-tag-filter" class="control-input">
+                    <option value="all">All Tags</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="openapi-method-filter">Method</label>
+                  <select id="openapi-method-filter" class="control-input">
+                    <option value="all">All</option>
+                    <option value="GET">GET</option>
+                    <option value="POST">POST</option>
+                    <option value="PUT">PUT</option>
+                    <option value="PATCH">PATCH</option>
+                    <option value="DELETE">DELETE</option>
+                    <option value="HEAD">HEAD</option>
+                  </select>
+                </div>
+              </div>
+              <div class="openapi-bulk-row">
+                <span id="openapi-filtered-meta" class="panel-subtitle">0 shown</span>
+                <div class="button-group">
+                  <button id="openapi-select-visible-btn" type="button" class="btn btn-secondary btn-sm">Select Visible</button>
+                  <button id="openapi-clear-selection-btn" type="button" class="btn btn-secondary btn-sm">Clear</button>
+                </div>
+              </div>
+              <div id="openapi-ops-list" class="openapi-ops-list" role="list"></div>
+            </section>
+
+            <section class="openapi-selected-col" aria-label="Selected Sequence Order and Request Preview">
+              <div class="field-header-row">
+                <strong id="openapi-selected-count-label">Selected Operations (0)</strong>
+                <span class="panel-subtitle">Ordered execution flow</span>
+              </div>
+              <ol id="openapi-selected-list" class="openapi-selected-list"></ol>
+
+              <div class="field-header-row">
+                <strong>Operation Preview</strong>
+                <span id="openapi-preview-status" class="panel-subtitle">--</span>
+              </div>
+              <div id="openapi-preview-box" class="openapi-preview-box">
+                <p class="panel-subtitle">Select an operation on the left to inspect parameters, auth headers, and synthesized payload.</p>
+              </div>
+            </section>
+          </div>
+        </div>
+      </div>
+
+      <footer class="openapi-dialog-footer">
+        <span id="openapi-footer-hint" class="panel-subtitle">Select 1 operation for Single Request, or 1+ operations for Sequence Studio.</span>
+        <div class="button-group">
+          <button id="openapi-import-single-btn" type="button" class="btn btn-secondary" disabled>Load as Single Request</button>
+          <button id="openapi-append-seq-btn" type="button" class="btn btn-secondary" disabled>Append to Sequence</button>
+          <button id="openapi-replace-seq-btn" type="button" class="btn btn-primary" disabled>Import as Sequence</button>
+        </div>
+      </footer>
     </div>
   </dialog>
 

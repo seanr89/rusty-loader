@@ -6,7 +6,7 @@ use clap::Parser;
 use reqwest::Method;
 use rusty_loader::auth::{AuthBodyMode, AuthScope, TokenInjection};
 use rusty_loader::cli::{
-    parse_duration, parse_header, parse_timeout, Cli, CliAuthScope, HttpMethod,
+    parse_duration, parse_header, parse_timeout, Cli, CliAuthScope, CliOpenApiMode, HttpMethod,
 };
 use rusty_loader::config::{auth_input_from_cli, BenchmarkConfig, ConfigError, GuiConfig};
 use rusty_loader::scenario::{parse_scenario_json, ExtractorSource, StepLifecyclePhase};
@@ -640,4 +640,153 @@ async fn test_single_request_cli_review_and_dry_run_with_auth() {
     assert!(dry_stdout.contains("1-VU Dry-Run Trace (COMPLETED)"));
     assert!(!dry_stdout.contains("single-cli-secret-token-xyz"));
     assert!(!dry_stdout.contains("super-cli-secret"));
+}
+
+#[test]
+fn test_openapi_cli_flags_and_scenario_conflict() {
+    let cli = Cli::try_parse_from([
+        "rusty-loader",
+        "--openapi",
+        "petstore.yaml",
+        "--openapi-server",
+        "https://staging.example.com/v1",
+        "--openapi-op",
+        "listPets",
+        "--openapi-op",
+        "POST:/pets",
+        "--openapi-tag",
+        "Pets",
+        "--openapi-include-optional",
+        "--openapi-mode",
+        "sequence",
+        "--export-scenario",
+        "out.json",
+    ])
+    .expect("OpenAPI flags should parse");
+
+    assert_eq!(cli.openapi, Some(PathBuf::from("petstore.yaml")));
+    assert_eq!(
+        cli.openapi_server.as_deref(),
+        Some("https://staging.example.com/v1")
+    );
+    assert_eq!(cli.openapi_ops, vec!["listPets", "POST:/pets"]);
+    assert_eq!(cli.openapi_tags, vec!["Pets"]);
+    assert!(cli.openapi_include_optional);
+    assert_eq!(cli.openapi_mode, CliOpenApiMode::Sequence);
+    assert_eq!(cli.export_scenario, Some(PathBuf::from("out.json")));
+
+    let conflict = Cli::try_parse_from([
+        "rusty-loader",
+        "--openapi",
+        "spec.yaml",
+        "--scenario",
+        "flow.json",
+    ]);
+    assert!(conflict.is_err());
+}
+
+#[tokio::test]
+async fn test_cli_openapi_export_review_and_dry_run_end_to_end() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/orders"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({ "id": "ord_100" })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/orders/ord_1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({ "id": "ord_1" })))
+        .mount(&server)
+        .await;
+
+    let spec_yaml = format!(
+        r#"
+openapi: 3.0.3
+info:
+  title: E2E Orders
+  version: 1.0.0
+servers:
+  - url: {}/v1
+paths:
+  /orders:
+    post:
+      operationId: createOrder
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                sku:
+                  type: string
+                  example: sku_abc
+      responses:
+        "201":
+          description: Created
+  /orders/{{orderId}}:
+    get:
+      operationId: getOrder
+      parameters:
+        - name: orderId
+          in: path
+          required: true
+          schema:
+            type: string
+            example: ord_1
+      responses:
+        "200":
+          description: OK
+"#,
+        server.uri()
+    );
+
+    let mut spec_file = NamedTempFile::with_suffix(".yaml").unwrap();
+    write!(spec_file, "{spec_yaml}").unwrap();
+
+    let exported_file = NamedTempFile::with_suffix(".json").unwrap();
+    let export_path = exported_file.path().to_path_buf();
+
+    let export_review_out = Command::new(env!("CARGO_BIN_EXE_rusty-loader"))
+        .args([
+            "--openapi",
+            spec_file.path().to_str().unwrap(),
+            "--openapi-op",
+            "createOrder",
+            "--openapi-op",
+            "getOrder",
+            "--export-scenario",
+            export_path.to_str().unwrap(),
+            "--review",
+        ])
+        .output()
+        .expect("run --openapi --export-scenario --review");
+    assert!(
+        export_review_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&export_review_out.stderr)
+    );
+    let review_stdout = String::from_utf8_lossy(&export_review_out.stdout);
+    assert!(review_stdout.contains("VALID"));
+    assert!(review_stdout.contains("createOrder"));
+
+    let exported_raw = std::fs::read_to_string(&export_path).expect("exported scenario file exists");
+    let parsed_cfg = parse_scenario_json(&exported_raw).expect("exported scenario JSON is valid");
+    assert_eq!(parsed_cfg.scenario.as_ref().unwrap().steps.len(), 2);
+
+    // Round-trip the exported scenario file through --scenario --dry-run
+    let dry_out = Command::new(env!("CARGO_BIN_EXE_rusty-loader"))
+        .args([
+            "--scenario",
+            export_path.to_str().unwrap(),
+            "--dry-run",
+        ])
+        .output()
+        .expect("run --scenario --dry-run on exported OpenAPI scenario");
+    assert!(
+        dry_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&dry_out.stderr)
+    );
+    let dry_stdout = String::from_utf8_lossy(&dry_out.stdout);
+    assert!(dry_stdout.contains("1-VU Dry-Run Trace (COMPLETED)"));
 }

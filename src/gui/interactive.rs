@@ -31,6 +31,10 @@ use crate::gui::api::{
 };
 use crate::gui::manager::{redact_config_input, RunLifecycleEvent, RunManager, RunManagerError};
 use crate::metrics::snapshot::TelemetrySnapshot;
+use crate::openapi::{
+    generate_config_from_file, generate_config_from_str, inspect_openapi_file,
+    inspect_openapi_str, OpenApiCatalog, OpenApiGenerateOptions, OpenApiWarning,
+};
 use crate::os::OsLimits;
 use crate::presets::{format_cli_command, PresetStore, PresetUpsertRequest};
 use crate::reporter::{write_export_bytes, ExportFormat};
@@ -54,6 +58,9 @@ pub enum NativeDialogRequest {
     },
     SaveScenarioFile {
         default_name: String,
+        resp: oneshot::Sender<Option<PathBuf>>,
+    },
+    OpenOpenApiFile {
         resp: oneshot::Sender<Option<PathBuf>>,
     },
 }
@@ -178,6 +185,50 @@ struct SaveReportDialogResponse {
     format: ExportFormat,
 }
 
+#[derive(Debug, Serialize)]
+struct OpenOpenApiFileResponse {
+    cancelled: bool,
+    path: Option<String>,
+    source_name: Option<String>,
+    catalog: Option<OpenApiCatalog>,
+}
+
+#[derive(Debug, Deserialize)]
+struct InspectOpenApiRequest {
+    #[serde(default)]
+    path: Option<PathBuf>,
+    #[serde(default)]
+    content: Option<String>,
+    #[serde(default)]
+    filename: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct InspectOpenApiResponse {
+    catalog: OpenApiCatalog,
+    source_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_path: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GenerateOpenApiRequest {
+    #[serde(default)]
+    path: Option<PathBuf>,
+    #[serde(default)]
+    content: Option<String>,
+    #[serde(default)]
+    filename: Option<String>,
+    #[serde(default)]
+    options: OpenApiGenerateOptions,
+}
+
+#[derive(Debug, Serialize)]
+struct GenerateOpenApiResponse {
+    config: BenchmarkConfigInput,
+    warnings: Vec<OpenApiWarning>,
+}
+
 /// Builds the Axum [`Router`] for the interactive desktop / web configuration & telemetry UI.
 pub fn build_interactive_router(state: InteractiveState) -> Router {
     let protected = Router::new()
@@ -206,6 +257,9 @@ pub fn build_interactive_router(state: InteractiveState) -> Router {
             "/api/dialog/save-scenario-file",
             post(post_save_scenario_file),
         )
+        .route("/api/dialog/open-openapi", post(post_open_openapi_file))
+        .route("/api/openapi/inspect", post(post_inspect_openapi))
+        .route("/api/openapi/generate", post(post_generate_openapi))
         .route("/api/dialog/save-report", post(post_save_report_dialog))
         .route("/api/dialog/save-json", post(post_save_json_dialog))
         .route_layer(middleware::from_fn_with_state(
@@ -980,6 +1034,164 @@ async fn post_save_scenario_file(
         Err(_) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": "native save dialog failed to respond" })),
+        )
+            .into_response(),
+    }
+}
+
+fn format_hint_from_filename(filename: Option<&str>) -> Option<String> {
+    let name = filename?;
+    let (_, ext) = name.rsplit_once('.')?;
+    Some(ext.to_ascii_lowercase())
+}
+
+async fn post_open_openapi_file(State(state): State<InteractiveState>) -> Response {
+    let Some(ref dispatcher) = state.dialog_dispatcher else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(serde_json::json!({
+                "error": "native file dialogs are only available in the macOS desktop host"
+            })),
+        )
+            .into_response();
+    };
+
+    let (tx, rx) = oneshot::channel();
+    if !dispatcher(NativeDialogRequest::OpenOpenApiFile { resp: tx }) {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({ "error": "desktop window event loop is unavailable" })),
+        )
+            .into_response();
+    }
+
+    match rx.await {
+        Ok(Some(path)) => match inspect_openapi_file(&path) {
+            Ok(catalog) => {
+                let source_name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(str::to_string);
+                Json(OpenOpenApiFileResponse {
+                    cancelled: false,
+                    path: Some(path.to_string_lossy().into_owned()),
+                    source_name,
+                    catalog: Some(catalog),
+                })
+                .into_response()
+            }
+            Err(err) => (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": err.to_string() })),
+            )
+                .into_response(),
+        },
+        Ok(None) => Json(OpenOpenApiFileResponse {
+            cancelled: true,
+            path: None,
+            source_name: None,
+            catalog: None,
+        })
+        .into_response(),
+        Err(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": "native file dialog failed to respond" })),
+        )
+            .into_response(),
+    }
+}
+
+async fn post_inspect_openapi(Json(req): Json<InspectOpenApiRequest>) -> Response {
+    let hint = format_hint_from_filename(req.filename.as_deref());
+    if let Some(ref content) = req.content {
+        if !content.trim().is_empty() {
+            return match inspect_openapi_str(content, hint.as_deref()) {
+                Ok(catalog) => Json(InspectOpenApiResponse {
+                    catalog,
+                    source_name: req
+                        .filename
+                        .unwrap_or_else(|| "pasted-spec.yaml".to_string()),
+                    source_path: None,
+                })
+                .into_response(),
+                Err(err) => (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "error": err.to_string() })),
+                )
+                    .into_response(),
+            };
+        }
+    }
+
+    if let Some(ref path) = req.path {
+        return match inspect_openapi_file(path) {
+            Ok(catalog) => {
+                let source_name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("openapi-spec")
+                    .to_string();
+                Json(InspectOpenApiResponse {
+                    catalog,
+                    source_name,
+                    source_path: Some(path.to_string_lossy().into_owned()),
+                })
+                .into_response()
+            }
+            Err(err) => (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": err.to_string() })),
+            )
+                .into_response(),
+        };
+    }
+
+    (
+        StatusCode::BAD_REQUEST,
+        Json(serde_json::json!({
+            "error": "provide either 'content' or 'path' to inspect an OpenAPI specification"
+        })),
+    )
+        .into_response()
+}
+
+async fn post_generate_openapi(Json(req): Json<GenerateOpenApiRequest>) -> Response {
+    let hint = format_hint_from_filename(req.filename.as_deref());
+    let result = if let Some(ref content) = req.content {
+        if !content.trim().is_empty() {
+            generate_config_from_str(content, hint.as_deref(), &req.options)
+        } else if let Some(ref path) = req.path {
+            generate_config_from_file(path, &req.options)
+        } else {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "error": "provide either 'content' or 'path' to generate OpenAPI config"
+                })),
+            )
+                .into_response();
+        }
+    } else if let Some(ref path) = req.path {
+        generate_config_from_file(path, &req.options)
+    } else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "provide either 'content' or 'path' to generate OpenAPI config"
+            })),
+        )
+            .into_response();
+    };
+
+    match result {
+        Ok(res) => Json(GenerateOpenApiResponse {
+            config: res.config,
+            warnings: res.warnings,
+        })
+        .into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
         )
             .into_response(),
     }

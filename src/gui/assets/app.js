@@ -7,6 +7,7 @@
   const VALID_KPI_REFRESH_MS = new Set([0, 5000, 10000]);
   const colorSchemeMql = window.matchMedia("(prefers-color-scheme: dark)");
   const EXAMPLE_URL_PLACEHOLDER = ["https:", "//api.example.com/v1/ping"].join("");
+  const DEFAULT_LOCAL_SERVER_URL = ["http:", "//localhost:8080"].join("");
   const SENSITIVE_HEADER_NAMES = new Set([
     "authorization",
     "proxy-authorization",
@@ -144,6 +145,24 @@
       latency: null,
       errors: null,
     },
+    openapi: {
+      sourcePath: null,
+      sourceContent: null,
+      sourceFilename: null,
+      sourceName: null,
+      catalog: null,
+      selectedKeys: [],
+      focusedKey: null,
+      search: "",
+      tag: "all",
+      method: "all",
+      serverIdx: 0,
+      serverVars: {},
+      baseUrlOverride: "",
+      includeOptional: false,
+      generateBodies: true,
+      busy: false,
+    },
   };
 
   const els = {
@@ -220,6 +239,7 @@
     presetDeleteConfirm: document.getElementById("preset-delete-confirm"),
     presetDeleteConfirmBtn: document.getElementById("preset-delete-confirm-btn"),
     presetDeleteCancelBtn: document.getElementById("preset-delete-cancel-btn"),
+    sidebarImportOpenapiBtn: document.getElementById("sidebar-import-openapi-btn"),
     presetSavePanel: document.getElementById("preset-save-panel"),
     presetNameInput: document.getElementById("preset-name-input"),
     presetDescInput: document.getElementById("preset-desc-input"),
@@ -328,7 +348,46 @@
     studioSaveBtn: document.getElementById("studio-save-btn"),
     studioSaveAsBtn: document.getElementById("studio-save-as-btn"),
     studioImportBtn: document.getElementById("studio-import-btn"),
+    studioImportOpenapiBtn: document.getElementById("studio-import-openapi-btn"),
     studioExportBtn: document.getElementById("studio-export-btn"),
+    openapiDialog: document.getElementById("openapi-dialog"),
+    openapiSpecVersionPill: document.getElementById("openapi-spec-version-pill"),
+    openapiChooseFileBtn: document.getElementById("openapi-choose-file-btn"),
+    openapiTogglePasteBtn: document.getElementById("openapi-toggle-paste-btn"),
+    openapiFileInput: document.getElementById("openapi-file-input"),
+    openapiSourceMeta: document.getElementById("openapi-source-meta"),
+    openapiPastePanel: document.getElementById("openapi-paste-panel"),
+    openapiPasteInput: document.getElementById("openapi-paste-input"),
+    openapiParsePasteBtn: document.getElementById("openapi-parse-paste-btn"),
+    openapiCancelPasteBtn: document.getElementById("openapi-cancel-paste-btn"),
+    openapiErrorBanner: document.getElementById("openapi-error-banner"),
+    openapiWarningsDetails: document.getElementById("openapi-warnings-details"),
+    openapiWarningsCount: document.getElementById("openapi-warnings-count"),
+    openapiWarningsList: document.getElementById("openapi-warnings-list"),
+    openapiWorkspace: document.getElementById("openapi-workspace"),
+    openapiSpecTitle: document.getElementById("openapi-spec-title"),
+    openapiSpecAuthSummary: document.getElementById("openapi-spec-auth-summary"),
+    openapiOpsCountMeta: document.getElementById("openapi-ops-count-meta"),
+    openapiServerSelect: document.getElementById("openapi-server-select"),
+    openapiBaseUrlInput: document.getElementById("openapi-base-url-input"),
+    openapiIncludeOptional: document.getElementById("openapi-include-optional"),
+    openapiGenerateBodies: document.getElementById("openapi-generate-bodies"),
+    openapiServerVars: document.getElementById("openapi-server-vars"),
+    openapiOpSearch: document.getElementById("openapi-op-search"),
+    openapiTagFilter: document.getElementById("openapi-tag-filter"),
+    openapiMethodFilter: document.getElementById("openapi-method-filter"),
+    openapiFilteredMeta: document.getElementById("openapi-filtered-meta"),
+    openapiSelectVisibleBtn: document.getElementById("openapi-select-visible-btn"),
+    openapiClearSelectionBtn: document.getElementById("openapi-clear-selection-btn"),
+    openapiOpsList: document.getElementById("openapi-ops-list"),
+    openapiSelectedCountLabel: document.getElementById("openapi-selected-count-label"),
+    openapiSelectedList: document.getElementById("openapi-selected-list"),
+    openapiPreviewStatus: document.getElementById("openapi-preview-status"),
+    openapiPreviewBox: document.getElementById("openapi-preview-box"),
+    openapiFooterHint: document.getElementById("openapi-footer-hint"),
+    openapiImportSingleBtn: document.getElementById("openapi-import-single-btn"),
+    openapiAppendSeqBtn: document.getElementById("openapi-append-seq-btn"),
+    openapiReplaceSeqBtn: document.getElementById("openapi-replace-seq-btn"),
     studioImportFileInput: document.getElementById("studio-import-file-input"),
     studioPresetSavePanel: document.getElementById("studio-preset-save-panel"),
     studioPresetNameInput: document.getElementById("studio-preset-name-input"),
@@ -8269,6 +8328,847 @@
     }
   }
 
+  function resolveOpenApiServerUrl(server, varsMap) {
+    if (!server) return "";
+    let url = String(server.raw_url || server.resolved_url || "");
+    for (const v of server.variables || []) {
+      const val = varsMap[v.name] !== undefined ? varsMap[v.name] : v.default_value;
+      url = url.replaceAll(`{${v.name}}`, val);
+    }
+    return url;
+  }
+
+  function getFilteredOpenApiOperations() {
+    const catalog = state.openapi.catalog;
+    if (!catalog || !Array.isArray(catalog.operations)) return [];
+    const query = state.openapi.search.trim().toLowerCase();
+    const tag = state.openapi.tag;
+    const methodFilter = state.openapi.method;
+
+    return catalog.operations.filter((op) => {
+      if (tag !== "all" && !(op.tags || []).some((t) => t === tag)) {
+        return false;
+      }
+      if (methodFilter !== "all" && String(op.method || "").toUpperCase() !== methodFilter) {
+        return false;
+      }
+      if (!query) return true;
+      const hay = [op.key, op.path, op.name, op.operation_id || "", (op.tags || []).join(" ")]
+        .join(" ")
+        .toLowerCase();
+      return hay.includes(query);
+    });
+  }
+
+  function renderOpenApiServerControls() {
+    const catalog = state.openapi.catalog;
+    if (!catalog || !els.openapiServerSelect) return;
+    const servers = catalog.servers || [];
+    els.openapiServerSelect.replaceChildren();
+
+    if (servers.length === 0) {
+      const opt = document.createElement("option");
+      opt.value = "0";
+      opt.textContent = `Default (${DEFAULT_LOCAL_SERVER_URL})`;
+      els.openapiServerSelect.appendChild(opt);
+      els.openapiServerSelect.disabled = true;
+      if (els.openapiServerVars) els.openapiServerVars.hidden = true;
+      if (els.openapiBaseUrlInput && !state.openapi.baseUrlOverride) {
+        els.openapiBaseUrlInput.value = DEFAULT_LOCAL_SERVER_URL;
+        state.openapi.baseUrlOverride = DEFAULT_LOCAL_SERVER_URL;
+      }
+      return;
+    }
+
+    els.openapiServerSelect.disabled = false;
+    servers.forEach((srv, idx) => {
+      const opt = document.createElement("option");
+      opt.value = String(idx);
+      opt.textContent = srv.description ? `${srv.resolved_url} — ${srv.description}` : srv.resolved_url;
+      els.openapiServerSelect.appendChild(opt);
+    });
+
+    const idx = Math.min(state.openapi.serverIdx, servers.length - 1);
+    state.openapi.serverIdx = idx;
+    els.openapiServerSelect.value = String(idx);
+    const activeServer = servers[idx];
+
+    if (els.openapiServerVars) {
+      const vars = activeServer.variables || [];
+      els.openapiServerVars.replaceChildren();
+      if (vars.length === 0) {
+        els.openapiServerVars.hidden = true;
+      } else {
+        els.openapiServerVars.hidden = false;
+        for (const v of vars) {
+          const field = document.createElement("div");
+          field.className = "field";
+          const label = document.createElement("label");
+          label.textContent = `Server {${v.name}}`;
+          let inputEl;
+          if (Array.isArray(v.enum_values) && v.enum_values.length > 0) {
+            inputEl = document.createElement("select");
+            inputEl.className = "control-input mono";
+            for (const ev of v.enum_values) {
+              const opt = document.createElement("option");
+              opt.value = ev;
+              opt.textContent = ev;
+              inputEl.appendChild(opt);
+            }
+          } else {
+            inputEl = document.createElement("input");
+            inputEl.type = "text";
+            inputEl.className = "control-input mono";
+          }
+          const curVal =
+            state.openapi.serverVars[v.name] !== undefined
+              ? state.openapi.serverVars[v.name]
+              : v.default_value;
+          state.openapi.serverVars[v.name] = curVal;
+          inputEl.value = curVal;
+          inputEl.addEventListener("input", () => {
+            state.openapi.serverVars[v.name] = inputEl.value;
+            const resolved = resolveOpenApiServerUrl(activeServer, state.openapi.serverVars);
+            state.openapi.baseUrlOverride = resolved;
+            if (els.openapiBaseUrlInput) els.openapiBaseUrlInput.value = resolved;
+            renderOpenApiPreview();
+          });
+          inputEl.addEventListener("change", () => {
+            state.openapi.serverVars[v.name] = inputEl.value;
+            const resolved = resolveOpenApiServerUrl(activeServer, state.openapi.serverVars);
+            state.openapi.baseUrlOverride = resolved;
+            if (els.openapiBaseUrlInput) els.openapiBaseUrlInput.value = resolved;
+            renderOpenApiPreview();
+          });
+          field.append(label, inputEl);
+          els.openapiServerVars.appendChild(field);
+        }
+      }
+    }
+
+    if (els.openapiBaseUrlInput) {
+      els.openapiBaseUrlInput.value = state.openapi.baseUrlOverride || activeServer.resolved_url;
+    }
+  }
+
+  function renderOpenApiOperationList() {
+    if (!els.openapiOpsList) return;
+    const filtered = getFilteredOpenApiOperations();
+    const total = state.openapi.catalog?.operations?.length || 0;
+    if (els.openapiFilteredMeta) {
+      els.openapiFilteredMeta.textContent = `${filtered.length} of ${total} shown`;
+    }
+    els.openapiOpsList.replaceChildren();
+
+    if (filtered.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "panel-subtitle";
+      empty.textContent = "No operations match your current search or filter.";
+      els.openapiOpsList.appendChild(empty);
+      return;
+    }
+
+    const selectedSet = new Set(state.openapi.selectedKeys);
+    for (const op of filtered) {
+      const row = document.createElement("div");
+      row.className = "openapi-op-row";
+      if (state.openapi.focusedKey === op.key) {
+        row.classList.add("is-focused");
+      }
+      row.setAttribute("role", "listitem");
+
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = selectedSet.has(op.key);
+      cb.setAttribute("aria-label", `Select ${op.key}`);
+      cb.addEventListener("change", () => {
+        if (cb.checked) {
+          if (!state.openapi.selectedKeys.includes(op.key)) {
+            state.openapi.selectedKeys.push(op.key);
+          }
+        } else {
+          state.openapi.selectedKeys = state.openapi.selectedKeys.filter((k) => k !== op.key);
+        }
+        state.openapi.focusedKey = op.key;
+        renderOpenApiSelectedList();
+        renderOpenApiOperationList();
+        renderOpenApiPreview();
+        syncOpenApiImportButtons();
+      });
+
+      const methodBadge = document.createElement("span");
+      methodBadge.className = "method-pill";
+      methodBadge.textContent = op.method;
+
+      const main = document.createElement("div");
+      main.className = "openapi-op-main";
+      const pathEl = document.createElement("div");
+      pathEl.className = "openapi-op-path mono";
+      pathEl.textContent = op.path;
+      const sub = document.createElement("div");
+      sub.className = "openapi-op-sub";
+      const titleText = document.createElement("span");
+      titleText.textContent = op.name || op.operation_id || op.key;
+      sub.appendChild(titleText);
+      if (op.deprecated) {
+        const dep = document.createElement("span");
+        dep.className = "badge badge-ramping";
+        dep.textContent = "deprecated";
+        sub.appendChild(dep);
+      }
+      if (op.request_body_media_type) {
+        const bodyPill = document.createElement("span");
+        bodyPill.className = "badge badge-idle";
+        bodyPill.textContent = op.request_body_media_type;
+        sub.appendChild(bodyPill);
+      }
+      if (!op.auth_disabled && (op.auth_schemes || []).length > 0) {
+        const authPill = document.createElement("span");
+        authPill.className = "badge badge-running";
+        authPill.textContent = `auth: ${op.auth_schemes.join(",")}`;
+        sub.appendChild(authPill);
+      }
+      main.append(pathEl, sub);
+
+      row.addEventListener("click", (ev) => {
+        if (ev.target === cb) return;
+        state.openapi.focusedKey = op.key;
+        renderOpenApiOperationList();
+        renderOpenApiPreview();
+      });
+
+      row.append(cb, methodBadge, main);
+      els.openapiOpsList.appendChild(row);
+    }
+  }
+
+  function renderOpenApiSelectedList() {
+    if (!els.openapiSelectedList) return;
+    const opsByKey = new Map(
+      (state.openapi.catalog?.operations || []).map((op) => [op.key, op])
+    );
+    const keys = state.openapi.selectedKeys;
+    if (els.openapiSelectedCountLabel) {
+      els.openapiSelectedCountLabel.textContent = `Selected Operations (${keys.length})`;
+    }
+    els.openapiSelectedList.replaceChildren();
+
+    if (keys.length === 0) {
+      const empty = document.createElement("li");
+      empty.className = "panel-subtitle";
+      empty.textContent = "Check one or more operations to populate Single Request or Sequence Studio.";
+      els.openapiSelectedList.appendChild(empty);
+      return;
+    }
+
+    keys.forEach((key, idx) => {
+      const op = opsByKey.get(key);
+      const li = document.createElement("li");
+      li.className = "openapi-selected-row";
+
+      const labelWrap = document.createElement("div");
+      labelWrap.className = "openapi-selected-label";
+      const orderNum = document.createElement("strong");
+      orderNum.className = "mono";
+      orderNum.textContent = `#${idx + 1}`;
+      const pill = document.createElement("span");
+      pill.className = "method-pill";
+      pill.textContent = op?.method || "";
+      const txt = document.createElement("span");
+      txt.className = "mono";
+      txt.textContent = op ? op.path : key;
+      labelWrap.append(orderNum, pill, txt);
+      labelWrap.addEventListener("click", () => {
+        state.openapi.focusedKey = key;
+        renderOpenApiOperationList();
+        renderOpenApiPreview();
+      });
+
+      const controls = document.createElement("div");
+      controls.className = "button-group";
+
+      const upBtn = document.createElement("button");
+      upBtn.type = "button";
+      upBtn.className = "btn btn-secondary btn-sm";
+      upBtn.textContent = "↑";
+      upBtn.title = "Move step up";
+      upBtn.disabled = idx === 0;
+      upBtn.addEventListener("click", () => {
+        if (idx === 0) return;
+        const arr = state.openapi.selectedKeys;
+        [arr[idx - 1], arr[idx]] = [arr[idx], arr[idx - 1]];
+        renderOpenApiSelectedList();
+        syncOpenApiImportButtons();
+      });
+
+      const downBtn = document.createElement("button");
+      downBtn.type = "button";
+      downBtn.className = "btn btn-secondary btn-sm";
+      downBtn.textContent = "↓";
+      downBtn.title = "Move step down";
+      downBtn.disabled = idx === keys.length - 1;
+      downBtn.addEventListener("click", () => {
+        const arr = state.openapi.selectedKeys;
+        if (idx >= arr.length - 1) return;
+        [arr[idx], arr[idx + 1]] = [arr[idx + 1], arr[idx]];
+        renderOpenApiSelectedList();
+        syncOpenApiImportButtons();
+      });
+
+      const rmBtn = document.createElement("button");
+      rmBtn.type = "button";
+      rmBtn.className = "btn btn-secondary btn-sm";
+      rmBtn.textContent = "×";
+      rmBtn.title = "Remove operation";
+      rmBtn.addEventListener("click", () => {
+        state.openapi.selectedKeys.splice(idx, 1);
+        renderOpenApiSelectedList();
+        renderOpenApiOperationList();
+        syncOpenApiImportButtons();
+      });
+
+      controls.append(upBtn, downBtn, rmBtn);
+      li.append(labelWrap, controls);
+      els.openapiSelectedList.appendChild(li);
+    });
+  }
+
+  function renderOpenApiPreview() {
+    if (!els.openapiPreviewBox) return;
+    const ops = state.openapi.catalog?.operations || [];
+    const targetKey = state.openapi.focusedKey || state.openapi.selectedKeys[0] || ops[0]?.key;
+    const op = ops.find((item) => item.key === targetKey);
+    els.openapiPreviewBox.replaceChildren();
+
+    if (!op) {
+      if (els.openapiPreviewStatus) els.openapiPreviewStatus.textContent = "--";
+      const p = document.createElement("p");
+      p.className = "panel-subtitle";
+      p.textContent = "Select an operation to inspect its parameters, auth headers, and body preview.";
+      els.openapiPreviewBox.appendChild(p);
+      return;
+    }
+
+    if (els.openapiPreviewStatus) {
+      const exp = op.expected_status;
+      let statusTxt = "2xx";
+      if (exp?.type === "exact" && Array.isArray(exp.codes)) {
+        statusTxt = `HTTP ${exp.codes.join(", ")}`;
+      }
+      els.openapiPreviewStatus.textContent = `Expected: ${statusTxt}`;
+    }
+
+    const head = document.createElement("div");
+    head.className = "mono";
+    const base = (state.openapi.baseUrlOverride || "").trim().replace(/\/+$/, "");
+    head.textContent = `${op.method} ${base ? base : ""}${op.path}`;
+    els.openapiPreviewBox.appendChild(head);
+
+    if (op.parameters && op.parameters.length > 0) {
+      const paramsLine = document.createElement("div");
+      paramsLine.className = "panel-subtitle";
+      const activeParams = op.parameters.filter(
+        (p) => p.required || state.openapi.includeOptional || p.location === "path"
+      );
+      paramsLine.textContent =
+        activeParams.length > 0
+          ? `Params: ${activeParams.map((p) => `${p.location}:${p.name}=${p.example_value}`).join(", ")}`
+          : "Params: (optional params excluded)";
+      els.openapiPreviewBox.appendChild(paramsLine);
+    }
+
+    if (!op.auth_disabled && op.auth_schemes && op.auth_schemes.length > 0) {
+      const authLine = document.createElement("div");
+      authLine.className = "panel-subtitle";
+      authLine.textContent = `Security: ${op.auth_schemes.join(", ")} (sensitive variable seeded)`;
+      els.openapiPreviewBox.appendChild(authLine);
+    } else if (op.auth_disabled) {
+      const authLine = document.createElement("div");
+      authLine.className = "panel-subtitle";
+      authLine.textContent = "Security: public endpoint (auth disabled)";
+      els.openapiPreviewBox.appendChild(authLine);
+    }
+
+    if (state.openapi.generateBodies && op.request_body_preview) {
+      const pre = document.createElement("pre");
+      pre.className = "trace-preview-pre mono";
+      pre.textContent = op.request_body_preview;
+      els.openapiPreviewBox.appendChild(pre);
+    }
+  }
+
+  function syncOpenApiImportButtons() {
+    const count = state.openapi.selectedKeys.length;
+    const busy = state.openapi.busy;
+    const hasExistingSeq =
+      state.configMode === "sequence" &&
+      Array.isArray(state.scenario?.steps) &&
+      state.scenario.steps.length > 0;
+
+    if (els.openapiImportSingleBtn) {
+      els.openapiImportSingleBtn.disabled = busy || count !== 1;
+    }
+    if (els.openapiAppendSeqBtn) {
+      els.openapiAppendSeqBtn.disabled = busy || count === 0 || !hasExistingSeq;
+    }
+    if (els.openapiReplaceSeqBtn) {
+      els.openapiReplaceSeqBtn.disabled = busy || count === 0;
+    }
+    if (els.openapiFooterHint) {
+      if (count === 0) {
+        els.openapiFooterHint.textContent = "Select 1 operation for Single Request, or 1+ operations for Sequence Studio.";
+      } else if (count === 1) {
+        els.openapiFooterHint.textContent = "1 operation selected: load into Single Request or Sequence Studio.";
+      } else {
+        els.openapiFooterHint.textContent = `${count} operations selected in order for Sequence Studio.`;
+      }
+    }
+  }
+
+  function applyInspectedOpenApiCatalog(catalog, sourceName, sourcePath = null, sourceContent = null, sourceFilename = null) {
+    state.openapi.catalog = catalog;
+    state.openapi.sourceName = sourceName;
+    state.openapi.sourcePath = sourcePath;
+    state.openapi.sourceContent = sourceContent;
+    state.openapi.sourceFilename = sourceFilename;
+    state.openapi.selectedKeys = [];
+    state.openapi.focusedKey = catalog.operations?.[0]?.key || null;
+    state.openapi.search = "";
+    state.openapi.tag = "all";
+    state.openapi.method = "all";
+    state.openapi.serverIdx = 0;
+    state.openapi.serverVars = {};
+    state.openapi.baseUrlOverride = catalog.servers?.[0]?.resolved_url || DEFAULT_LOCAL_SERVER_URL;
+
+    if (els.openapiOpSearch) els.openapiOpSearch.value = "";
+    if (els.openapiMethodFilter) els.openapiMethodFilter.value = "all";
+    if (els.openapiErrorBanner) els.openapiErrorBanner.hidden = true;
+    if (els.openapiSourceMeta) els.openapiSourceMeta.textContent = sourcePath || sourceName || "Loaded";
+    if (els.openapiSpecVersionPill) {
+      els.openapiSpecVersionPill.textContent = `OpenAPI ${catalog.spec_version}`;
+      els.openapiSpecVersionPill.className = "badge badge-running";
+    }
+    if (els.openapiSpecTitle) {
+      els.openapiSpecTitle.textContent = catalog.version
+        ? `${catalog.title} (${catalog.version})`
+        : catalog.title;
+    }
+    if (els.openapiSpecAuthSummary) {
+      const schemes = catalog.security_schemes || [];
+      els.openapiSpecAuthSummary.textContent =
+        schemes.length > 0
+          ? `Auth schemes: ${schemes.map((s) => `${s.key} (${s.kind})`).join(", ")}`
+          : "No security schemes declared";
+    }
+    if (els.openapiOpsCountMeta) {
+      els.openapiOpsCountMeta.textContent = `${(catalog.operations || []).length} operations`;
+    }
+
+    if (els.openapiTagFilter) {
+      els.openapiTagFilter.replaceChildren();
+      const allOpt = document.createElement("option");
+      allOpt.value = "all";
+      allOpt.textContent = "All Tags";
+      els.openapiTagFilter.appendChild(allOpt);
+      for (const tag of catalog.tags || []) {
+        const opt = document.createElement("option");
+        opt.value = tag;
+        opt.textContent = tag;
+        els.openapiTagFilter.appendChild(opt);
+      }
+      els.openapiTagFilter.value = "all";
+    }
+
+    if (els.openapiWarningsDetails && els.openapiWarningsList && els.openapiWarningsCount) {
+      const warns = catalog.warnings || [];
+      els.openapiWarningsList.replaceChildren();
+      if (warns.length > 0) {
+        els.openapiWarningsDetails.hidden = false;
+        els.openapiWarningsCount.textContent = String(warns.length);
+        for (const w of warns) {
+          const li = document.createElement("li");
+          li.textContent = `[${w.location}] ${w.message}`;
+          els.openapiWarningsList.appendChild(li);
+        }
+      } else {
+        els.openapiWarningsDetails.hidden = true;
+      }
+    }
+
+    if (els.openapiWorkspace) els.openapiWorkspace.hidden = false;
+    if (els.openapiPastePanel) els.openapiPastePanel.hidden = true;
+    if (els.openapiTogglePasteBtn) els.openapiTogglePasteBtn.setAttribute("aria-expanded", "false");
+
+    renderOpenApiServerControls();
+    renderOpenApiOperationList();
+    renderOpenApiSelectedList();
+    renderOpenApiPreview();
+    syncOpenApiImportButtons();
+  }
+
+  function showOpenApiError(msg) {
+    if (!els.openapiErrorBanner) return;
+    els.openapiErrorBanner.textContent = msg;
+    els.openapiErrorBanner.hidden = false;
+  }
+
+  async function inspectOpenApiPayload(payload, sourceName, sourcePath = null) {
+    state.openapi.busy = true;
+    syncOpenApiImportButtons();
+    if (els.openapiErrorBanner) els.openapiErrorBanner.hidden = true;
+    try {
+      const resp = await apiFetch("/api/openapi/inspect", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || `OpenAPI inspect failed (${resp.status})`);
+      applyInspectedOpenApiCatalog(
+        data.catalog,
+        data.source_name || sourceName,
+        data.source_path || sourcePath,
+        payload.content || null,
+        payload.filename || null
+      );
+    } catch (err) {
+      showOpenApiError(err.message);
+    } finally {
+      state.openapi.busy = false;
+      syncOpenApiImportButtons();
+    }
+  }
+
+  function mergeWorkloadSettings(targetCfg, currentCfg) {
+    return {
+      ...targetCfg,
+      concurrency: currentCfg.concurrency || targetCfg.concurrency || 50,
+      duration: currentCfg.duration || targetCfg.duration || "30s",
+      ramp_up: currentCfg.ramp_up || targetCfg.ramp_up || "0s",
+      timeout: currentCfg.timeout || targetCfg.timeout || "5000ms",
+      output_json: currentCfg.output_json || targetCfg.output_json || null,
+      output_csv: currentCfg.output_csv || targetCfg.output_csv || null,
+      output_pdf: currentCfg.output_pdf || targetCfg.output_pdf || null,
+    };
+  }
+
+  function appendGeneratedSequenceConfig(currentCfg, generatedCfg) {
+    const existingSc = currentCfg.scenario || {
+      schema_version: 1,
+      name: "",
+      base_url: null,
+      default_headers: [],
+      initial_variables: [],
+      steps: [],
+    };
+    const genSc = generatedCfg.scenario || { steps: [] };
+
+    const mergedBaseUrl =
+      existingSc.base_url && String(existingSc.base_url).trim().length > 0
+        ? existingSc.base_url
+        : genSc.base_url || null;
+
+    const mergedHeaders = [...(existingSc.default_headers || [])];
+    for (const hdr of genSc.default_headers || []) {
+      if (!mergedHeaders.some((h) => h.name.toLowerCase() === hdr.name.toLowerCase())) {
+        mergedHeaders.push(hdr);
+      }
+    }
+
+    const mergedVars = [...(existingSc.initial_variables || [])];
+    const varNames = new Set(mergedVars.map((v) => v.name));
+    for (const v of genSc.initial_variables || []) {
+      if (!varNames.has(v.name)) {
+        varNames.add(v.name);
+        mergedVars.push(v);
+      }
+    }
+
+    const usedStepIds = new Set((existingSc.steps || []).map((st) => st.id));
+    const appendedSteps = (genSc.steps || []).map((st) => {
+      let id = st.id || "step";
+      if (usedStepIds.has(id)) {
+        let suffix = 2;
+        while (usedStepIds.has(`${id}_${suffix}`)) suffix += 1;
+        id = `${id}_${suffix}`;
+      }
+      usedStepIds.add(id);
+      return { ...st, id };
+    });
+
+    return {
+      ...currentCfg,
+      mode: "sequence",
+      scenario: {
+        ...existingSc,
+        name: existingSc.name || genSc.name || null,
+        base_url: mergedBaseUrl,
+        default_headers: mergedHeaders,
+        initial_variables: mergedVars,
+        steps: [...(existingSc.steps || []), ...appendedSteps],
+      },
+    };
+  }
+
+  async function executeOpenApiImport(modeAction) {
+    if (!state.openapi.catalog || state.openapi.selectedKeys.length === 0) return;
+    state.openapi.busy = true;
+    syncOpenApiImportButtons();
+    if (els.openapiErrorBanner) els.openapiErrorBanner.hidden = true;
+
+    const targetMode = modeAction === "single" ? "single" : "sequence";
+    const reqBody = {
+      path: state.openapi.sourcePath,
+      content: state.openapi.sourceContent,
+      filename: state.openapi.sourceFilename,
+      options: {
+        target_mode: targetMode,
+        selected_operations: state.openapi.selectedKeys,
+        filter_tags: [],
+        server_url: state.openapi.baseUrlOverride.trim() || null,
+        include_optional_params: state.openapi.includeOptional,
+        generate_example_bodies: state.openapi.generateBodies,
+      },
+    };
+
+    try {
+      const resp = await apiFetch("/api/openapi/generate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(reqBody),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || `OpenAPI import failed (${resp.status})`);
+
+      const currentCfg = readFormConfig();
+      if (modeAction === "single") {
+        const merged = mergeWorkloadSettings(data.config, currentCfg);
+        populateFormConfig(merged, null, true);
+        setWorkspaceView("monitor");
+        els.openapiDialog?.close("imported");
+        showBanner(`Loaded ${data.config.method} ${data.config.url} from OpenAPI specification.`);
+      } else if (modeAction === "append") {
+        const merged = appendGeneratedSequenceConfig(currentCfg, data.config);
+        populateFormConfig(merged, state.selectedPresetId, true);
+        setWorkspaceView("studio");
+        setStudioTab("edit");
+        els.openapiDialog?.close("imported");
+        showBanner(`Appended ${(data.config.scenario?.steps || []).length} OpenAPI step(s) to Sequence Studio.`);
+        runSequenceValidation(false);
+      } else {
+        const merged = mergeWorkloadSettings(data.config, currentCfg);
+        populateFormConfig(merged, null, true);
+        setWorkspaceView("studio");
+        setStudioTab("edit");
+        els.openapiDialog?.close("imported");
+        showBanner(`Imported ${(data.config.scenario?.steps || []).length} OpenAPI step(s) into Sequence Studio.`);
+        runSequenceValidation(false);
+      }
+    } catch (err) {
+      showOpenApiError(err.message);
+    } finally {
+      state.openapi.busy = false;
+      syncOpenApiImportButtons();
+    }
+  }
+
+  function initOpenApiImporter() {
+    const dialog = els.openapiDialog;
+    if (!dialog) return;
+
+    const openModal = () => {
+      if (els.openapiErrorBanner) els.openapiErrorBanner.hidden = true;
+      syncOpenApiImportButtons();
+      dialog.showModal();
+    };
+
+    if (els.sidebarImportOpenapiBtn) {
+      els.sidebarImportOpenapiBtn.addEventListener("click", openModal);
+    }
+    if (els.studioImportOpenapiBtn) {
+      els.studioImportOpenapiBtn.addEventListener("click", openModal);
+    }
+
+    dialog.addEventListener("close", () => {
+      dialog.returnValue = "";
+    });
+
+    if (!("closedBy" in HTMLDialogElement.prototype)) {
+      dialog.addEventListener("click", (event) => {
+        if (event.target !== dialog) return;
+        const rect = dialog.getBoundingClientRect();
+        const isDialogContent =
+          rect.top <= event.clientY &&
+          event.clientY <= rect.top + rect.height &&
+          rect.left <= event.clientX &&
+          event.clientX <= rect.left + rect.width;
+        if (isDialogContent) return;
+        dialog.close();
+      });
+    }
+
+    if (els.openapiChooseFileBtn) {
+      els.openapiChooseFileBtn.addEventListener("click", async () => {
+        if (state.system?.native_dialogs) {
+          state.openapi.busy = true;
+          syncOpenApiImportButtons();
+          if (els.openapiErrorBanner) els.openapiErrorBanner.hidden = true;
+          try {
+            const resp = await apiFetch("/api/dialog/open-openapi", { method: "POST" });
+            const data = await resp.json();
+            if (!resp.ok) throw new Error(data.error || `Failed to open OpenAPI spec (${resp.status})`);
+            if (!data.cancelled && data.catalog) {
+              applyInspectedOpenApiCatalog(
+                data.catalog,
+                data.source_name || data.path,
+                data.path || null,
+                null,
+                null
+              );
+            }
+          } catch (err) {
+            showOpenApiError(err.message);
+          } finally {
+            state.openapi.busy = false;
+            syncOpenApiImportButtons();
+          }
+          return;
+        }
+        els.openapiFileInput?.click();
+      });
+    }
+
+    if (els.openapiFileInput) {
+      els.openapiFileInput.addEventListener("change", async () => {
+        const file = els.openapiFileInput.files?.[0];
+        if (!file) return;
+        try {
+          const text = await file.text();
+          await inspectOpenApiPayload(
+            { content: text, filename: file.name },
+            file.name
+          );
+        } catch (err) {
+          showOpenApiError(`Failed to read file: ${err.message}`);
+        } finally {
+          els.openapiFileInput.value = "";
+        }
+      });
+    }
+
+    if (els.openapiTogglePasteBtn && els.openapiPastePanel) {
+      els.openapiTogglePasteBtn.addEventListener("click", () => {
+        const nextHidden = !els.openapiPastePanel.hidden;
+        els.openapiPastePanel.hidden = nextHidden;
+        els.openapiTogglePasteBtn.setAttribute("aria-expanded", String(!nextHidden));
+        if (!nextHidden) els.openapiPasteInput?.focus();
+      });
+    }
+    if (els.openapiCancelPasteBtn && els.openapiPastePanel) {
+      els.openapiCancelPasteBtn.addEventListener("click", () => {
+        els.openapiPastePanel.hidden = true;
+        els.openapiTogglePasteBtn?.setAttribute("aria-expanded", "false");
+      });
+    }
+    if (els.openapiParsePasteBtn) {
+      els.openapiParsePasteBtn.addEventListener("click", async () => {
+        const raw = els.openapiPasteInput?.value || "";
+        if (!raw.trim()) {
+          showOpenApiError("Paste an OpenAPI 3.0 / 3.1 JSON or YAML specification first.");
+          return;
+        }
+        await inspectOpenApiPayload({ content: raw, filename: "pasted-spec.yaml" }, "Pasted Spec");
+      });
+    }
+
+    if (els.openapiServerSelect) {
+      els.openapiServerSelect.addEventListener("change", () => {
+        const idx = Number(els.openapiServerSelect.value || 0);
+        state.openapi.serverIdx = idx;
+        state.openapi.serverVars = {};
+        const srv = state.openapi.catalog?.servers?.[idx];
+        state.openapi.baseUrlOverride = srv?.resolved_url || DEFAULT_LOCAL_SERVER_URL;
+        renderOpenApiServerControls();
+        renderOpenApiPreview();
+      });
+    }
+
+    if (els.openapiBaseUrlInput) {
+      els.openapiBaseUrlInput.addEventListener("input", () => {
+        state.openapi.baseUrlOverride = els.openapiBaseUrlInput.value;
+        renderOpenApiPreview();
+      });
+    }
+
+    if (els.openapiIncludeOptional) {
+      els.openapiIncludeOptional.addEventListener("change", () => {
+        state.openapi.includeOptional = els.openapiIncludeOptional.checked;
+        renderOpenApiPreview();
+      });
+    }
+
+    if (els.openapiGenerateBodies) {
+      els.openapiGenerateBodies.addEventListener("change", () => {
+        state.openapi.generateBodies = els.openapiGenerateBodies.checked;
+        renderOpenApiPreview();
+      });
+    }
+
+    if (els.openapiOpSearch) {
+      els.openapiOpSearch.addEventListener("input", () => {
+        state.openapi.search = els.openapiOpSearch.value;
+        renderOpenApiOperationList();
+      });
+    }
+
+    if (els.openapiTagFilter) {
+      els.openapiTagFilter.addEventListener("change", () => {
+        state.openapi.tag = els.openapiTagFilter.value;
+        renderOpenApiOperationList();
+      });
+    }
+
+    if (els.openapiMethodFilter) {
+      els.openapiMethodFilter.addEventListener("change", () => {
+        state.openapi.method = els.openapiMethodFilter.value;
+        renderOpenApiOperationList();
+      });
+    }
+
+    if (els.openapiSelectVisibleBtn) {
+      els.openapiSelectVisibleBtn.addEventListener("click", () => {
+        const visible = getFilteredOpenApiOperations();
+        for (const op of visible) {
+          if (!state.openapi.selectedKeys.includes(op.key)) {
+            state.openapi.selectedKeys.push(op.key);
+          }
+        }
+        renderOpenApiSelectedList();
+        renderOpenApiOperationList();
+        syncOpenApiImportButtons();
+      });
+    }
+
+    if (els.openapiClearSelectionBtn) {
+      els.openapiClearSelectionBtn.addEventListener("click", () => {
+        state.openapi.selectedKeys = [];
+        renderOpenApiSelectedList();
+        renderOpenApiOperationList();
+        syncOpenApiImportButtons();
+      });
+    }
+
+    if (els.openapiImportSingleBtn) {
+      els.openapiImportSingleBtn.addEventListener("click", () => executeOpenApiImport("single"));
+    }
+    if (els.openapiAppendSeqBtn) {
+      els.openapiAppendSeqBtn.addEventListener("click", () => executeOpenApiImport("append"));
+    }
+    if (els.openapiReplaceSeqBtn) {
+      els.openapiReplaceSeqBtn.addEventListener("click", () => executeOpenApiImport("replace"));
+    }
+  }
+
   async function boot() {
     initThemeControls();
     initKpiRefreshControls();
@@ -8290,6 +9190,7 @@
         if (els.configSidebar) els.configSidebar.hidden = false;
         initInteractiveControls();
         initSequenceStudio();
+        initOpenApiImporter();
         await Promise.all([
           fetchSystemInfo(),
           fetchPresets(),
