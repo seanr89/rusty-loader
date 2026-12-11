@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 <!-- Add user-facing release notes for upcoming changes here (optional `<!-- next-version: X.Y.Z -->`). -->
 
+## [1.2.0] - 2026-12-11
+
+`). -->
+
+### Features
+- **openapi**: Support ingesting OpenAPI 3.0/3.1 specs for single and sequence configs (#17) (`81f7c09`)
+
 ## [1.1.0] - 2026-12-07
 
 `). -->
