@@ -228,6 +228,13 @@ async fn test_gui_static_assets_and_meta_header_redaction() {
     assert!(html.contains(r#"id="openapi-dialog""#));
     assert!(html.contains(r#"id="sidebar-import-openapi-btn""#));
     assert!(html.contains(r#"id="studio-import-openapi-btn""#));
+    assert!(html.contains(r#"id="studio-topbar-panel""#));
+    assert!(html.contains(r#"id="studio-topbar-compact-bar""#));
+    assert!(html.contains(r#"id="studio-topbar-body""#));
+    assert!(html.contains(r#"id="studio-topbar-toggle-btn""#));
+    assert!(html.contains(r#"id="studio-topbar-summary-title""#));
+    assert!(html.contains(r#"id="studio-topbar-summary-workload""#));
+    assert!(html.contains(r#"id="studio-topbar-summary-auth""#));
     assert!(!html.contains("https://"));
     assert!(!html.contains("http://"));
 
@@ -252,6 +259,9 @@ async fn test_gui_static_assets_and_meta_header_redaction() {
     assert!(css.contains(".flow-pill-auth"));
     assert!(css.contains(".flow-pill-no-auth"));
     assert!(css.contains(".openapi-dialog"));
+    assert!(css.contains(".studio-topbar-panel.is-collapsed"));
+    assert!(css.contains(".studio-topbar-compact-bar"));
+    assert!(css.contains(".studio-topbar-body"));
     assert!(css.contains(".extractor-card"));
     assert!(css.contains(".dry-run-extract-chip"));
     assert!(!css.contains("https://"));
@@ -280,6 +290,10 @@ async fn test_gui_static_assets_and_meta_header_redaction() {
     assert!(js.contains("renderSingleSetupSteps"));
     assert!(js.contains("useExtractorInNextStep"));
     assert!(js.contains("applyDryRunFieldExtraction"));
+    assert!(js.contains("studio-topbar-collapsed"));
+    assert!(js.contains("setStudioTopbarCollapsed"));
+    assert!(js.contains("syncStudioTopbarSummary"));
+    assert!(js.contains("expandStudioTopbarForErrors"));
     assert!(!js.contains("window.confirm("));
     assert!(!js.contains("window.alert("));
     assert!(!js.contains("innerHTML"));

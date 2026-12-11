@@ -3,6 +3,7 @@
 (() => {
   const STORAGE_KEY = "color-scheme";
   const KPI_REFRESH_STORAGE_KEY = "kpi-refresh-interval-ms";
+  const STUDIO_TOPBAR_COLLAPSED_STORAGE_KEY = "studio-topbar-collapsed";
   const DEFAULT_KPI_REFRESH_MS = 5000;
   const VALID_KPI_REFRESH_MS = new Set([0, 5000, 10000]);
   const colorSchemeMql = window.matchMedia("(prefers-color-scheme: dark)");
@@ -127,6 +128,7 @@
     selectedStepId: null,
     studioTab: "edit",
     stepSubTab: "req",
+    studioTopbarCollapsed: false,
     studioReview: null,
     dryRunReport: null,
     dryRunBusy: false,
@@ -342,6 +344,16 @@
     stepTableBody: document.getElementById("step-table-body"),
     sequenceStudioView: document.getElementById("sequence-studio-view"),
     studioActiveBanner: document.getElementById("studio-active-banner"),
+    studioTopbarPanel: document.getElementById("studio-topbar-panel"),
+    studioTopbarCompactBar: document.getElementById("studio-topbar-compact-bar"),
+    studioTopbarBody: document.getElementById("studio-topbar-body"),
+    studioTopbarToggleBtn: document.getElementById("studio-topbar-toggle-btn"),
+    studioTopbarToggleLabel: document.getElementById("studio-topbar-toggle-label"),
+    studioTopbarSummaryTitle: document.getElementById("studio-topbar-summary-title"),
+    studioTopbarSummaryWorkload: document.getElementById("studio-topbar-summary-workload"),
+    studioTopbarSummaryBaseUrl: document.getElementById("studio-topbar-summary-base-url"),
+    studioTopbarSummaryAuth: document.getElementById("studio-topbar-summary-auth"),
+    studioSharedDetails: document.getElementById("studio-shared-details"),
     studioPresetSelect: document.getElementById("studio-preset-select"),
     studioSeqName: document.getElementById("studio-seq-name"),
     studioNewBtn: document.getElementById("studio-new-btn"),
@@ -2666,6 +2678,7 @@
     for (const prefix of AUTH_PANEL_PREFIXES) {
       syncAuthPanel(prefix, prefix === exceptPrefix);
     }
+    syncStudioTopbarSummary();
   }
 
   async function runAuthTest() {
@@ -3443,6 +3456,7 @@
     if (els.presetDeleteBtn) {
       els.presetDeleteBtn.disabled = !state.selectedPresetId;
     }
+    syncStudioTopbarSummary();
   }
 
   async function fetchSystemInfo() {
@@ -4476,6 +4490,9 @@
           els.configFormError.hidden = false;
         }
         if (state.activeView === "studio" && els.studioValidationBanner) {
+          if (data.validation && data.validation.field_errors) {
+            expandStudioTopbarForErrors(data.validation.field_errors);
+          }
           const firstFieldErr = data.validation?.field_errors
             ? Object.values(data.validation.field_errors)[0]
             : null;
@@ -6004,6 +6021,213 @@
     return { type: "any_2xx" };
   }
 
+  function readStoredStudioTopbarCollapsed() {
+    try {
+      return localStorage.getItem(STUDIO_TOPBAR_COLLAPSED_STORAGE_KEY) === "true";
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function writeStoredStudioTopbarCollapsed(collapsed) {
+    try {
+      localStorage.setItem(STUDIO_TOPBAR_COLLAPSED_STORAGE_KEY, collapsed ? "true" : "false");
+    } catch (_) {}
+  }
+
+  function syncStudioTopbarSummary() {
+    if (els.studioTopbarSummaryTitle) {
+      const selectedPreset = state.selectedPresetId
+        ? state.presets.find((p) => p.id === state.selectedPresetId)
+        : null;
+      const scenarioName = (state.scenario?.name || els.studioSeqName?.value || "").trim();
+      const title = selectedPreset?.name || scenarioName || "Unsaved Sequence";
+      els.studioTopbarSummaryTitle.textContent = title;
+      els.studioTopbarSummaryTitle.title = title;
+    }
+
+    if (els.studioTopbarSummaryWorkload) {
+      const vus = Math.max(1, Number(els.studioConcurrency?.value || els.cfgConcurrency?.value || 50));
+      const dur = (els.studioDuration?.value || els.cfgDuration?.value || "30s").trim() || "30s";
+      const ramp = (els.studioRampUp?.value || els.cfgRampUp?.value || "0s").trim();
+      const hasRamp = ramp && ramp !== "0s" && ramp !== "0" && ramp !== "0ms";
+      els.studioTopbarSummaryWorkload.textContent = hasRamp
+        ? `${vus} VUs · ${dur} · ${ramp} ramp`
+        : `${vus} VUs · ${dur}`;
+    }
+
+    if (els.studioTopbarSummaryBaseUrl) {
+      const rawBase = (state.scenario?.base_url || els.studioBaseUrl?.value || "").trim();
+      if (rawBase) {
+        const safeUrl = sanitizeDisplayUrl(rawBase);
+        els.studioTopbarSummaryBaseUrl.textContent = safeUrl;
+        els.studioTopbarSummaryBaseUrl.title = safeUrl;
+        els.studioTopbarSummaryBaseUrl.hidden = false;
+      } else {
+        els.studioTopbarSummaryBaseUrl.textContent = "";
+        els.studioTopbarSummaryBaseUrl.hidden = true;
+      }
+    }
+
+    if (els.studioTopbarSummaryAuth) {
+      const enabled = Boolean(state.auth?.enabled);
+      els.studioTopbarSummaryAuth.textContent = enabled ? "Auth: On" : "Auth: Off";
+      els.studioTopbarSummaryAuth.className = enabled ? "badge badge-running" : "badge badge-idle";
+    }
+  }
+
+  function setStudioTopbarCollapsed(
+    collapsed,
+    { persist = true, announce = false, immediate = false } = {}
+  ) {
+    const next = Boolean(collapsed);
+    state.studioTopbarCollapsed = next;
+
+    if (persist) {
+      writeStoredStudioTopbarCollapsed(next);
+    }
+
+    if (els.studioTopbarToggleBtn) {
+      els.studioTopbarToggleBtn.setAttribute("aria-expanded", next ? "false" : "true");
+    }
+    if (els.studioTopbarToggleLabel) {
+      els.studioTopbarToggleLabel.textContent = next ? "Expand Config" : "Collapse";
+    }
+
+    const panel = els.studioTopbarPanel;
+    const body = els.studioTopbarBody;
+    if (panel && body) {
+      const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (next) {
+        panel.classList.add("is-collapsed");
+        if (immediate || reducedMotion || typeof body.getAnimations !== "function") {
+          body.hidden = true;
+        } else {
+          const transitions = body
+            .getAnimations()
+            .filter((anim) => anim instanceof CSSTransition);
+          if (transitions.length === 0) {
+            body.hidden = true;
+          } else {
+            Promise.allSettled(transitions.map((t) => t.finished)).then(() => {
+              if (state.studioTopbarCollapsed && panel.classList.contains("is-collapsed")) {
+                body.hidden = true;
+              }
+            });
+          }
+        }
+      } else {
+        body.hidden = false;
+        if (!immediate && !reducedMotion) {
+          void body.offsetHeight;
+        }
+        panel.classList.remove("is-collapsed");
+      }
+    }
+
+    syncStudioTopbarSummary();
+
+    if (announce) {
+      announceStatus(
+        next
+          ? "Sequence Studio configuration collapsed."
+          : "Sequence Studio configuration expanded."
+      );
+    }
+  }
+
+  function expandStudioTopbarForErrors(fieldErrors) {
+    const entries = Object.entries(fieldErrors || {});
+    if (entries.length === 0) return false;
+
+    const topbarErrorKeys = new Set([
+      "concurrency",
+      "duration",
+      "ramp_up",
+      "timeout",
+      "scenario.base_url",
+    ]);
+
+    let hasTopbarError = false;
+    let hasAuthError = false;
+    let hasSharedError = false;
+    let firstTargetEl = null;
+
+    for (const [key, msg] of entries) {
+      const isAuth = key === "auth" || key.startsWith("auth.");
+      const isShared =
+        key.startsWith("scenario.default_headers") ||
+        key.startsWith("scenario.initial_variables");
+      if (topbarErrorKeys.has(key) || isAuth || isShared) {
+        hasTopbarError = true;
+      }
+      if (isAuth) hasAuthError = true;
+      if (isShared) hasSharedError = true;
+
+      if (key === "scenario.base_url" && els.studioBaseUrl) {
+        FormValidationController.setFieldError(els.studioBaseUrl, msg);
+        if (!firstTargetEl) firstTargetEl = els.studioBaseUrl;
+      } else if (key === "concurrency" && !firstTargetEl) {
+        firstTargetEl = els.studioConcurrency;
+      } else if (key === "duration" && !firstTargetEl) {
+        firstTargetEl = els.studioDuration;
+      } else if (key === "ramp_up" && !firstTargetEl) {
+        firstTargetEl = els.studioRampUp;
+      } else if (key === "timeout" && !firstTargetEl) {
+        firstTargetEl = els.studioTimeout;
+      } else if (key === "auth.url" && !firstTargetEl) {
+        firstTargetEl = document.getElementById("studio-auth-url");
+      }
+    }
+
+    if (!hasTopbarError) return false;
+
+    if (state.studioTopbarCollapsed) {
+      setStudioTopbarCollapsed(false, {
+        persist: false,
+        announce: true,
+        immediate: true,
+      });
+    }
+    if (hasAuthError && els.studioAuthDetails) {
+      els.studioAuthDetails.open = true;
+    }
+    if (hasSharedError && els.studioSharedDetails) {
+      els.studioSharedDetails.open = true;
+    }
+    if (firstTargetEl && typeof firstTargetEl.focus === "function") {
+      firstTargetEl.focus();
+    }
+    return true;
+  }
+
+  function initStudioTopbarControls() {
+    setStudioTopbarCollapsed(readStoredStudioTopbarCollapsed(), {
+      persist: false,
+      announce: false,
+      immediate: true,
+    });
+
+    if (els.studioTopbarToggleBtn) {
+      els.studioTopbarToggleBtn.addEventListener("click", () => {
+        setStudioTopbarCollapsed(!state.studioTopbarCollapsed, {
+          persist: true,
+          announce: true,
+        });
+      });
+    }
+
+    window.addEventListener("storage", (event) => {
+      if (event.key === STUDIO_TOPBAR_COLLAPSED_STORAGE_KEY || event.key === null) {
+        setStudioTopbarCollapsed(readStoredStudioTopbarCollapsed(), {
+          persist: false,
+          announce: false,
+          immediate: true,
+        });
+      }
+    });
+  }
+
   function syncStudioWorkloadInputs() {
     if (els.studioConcurrency && els.cfgConcurrency) {
       els.studioConcurrency.value = els.cfgConcurrency.value;
@@ -6017,6 +6241,7 @@
     if (els.studioTimeout && els.cfgTimeout) {
       els.studioTimeout.value = els.cfgTimeout.value;
     }
+    syncStudioTopbarSummary();
   }
 
   function setConfigMode(mode) {
@@ -6094,7 +6319,8 @@
       if (
         ctrl.id === "studio-refresh-review-btn" ||
         ctrl.id === "studio-copy-cli-btn" ||
-        ctrl.id === "studio-export-btn"
+        ctrl.id === "studio-export-btn" ||
+        ctrl.id === "studio-topbar-toggle-btn"
       ) {
         return;
       }
@@ -7357,6 +7583,7 @@
     renderStepEditor();
     renderReviewPanel();
     renderDryRunTraces();
+    syncStudioTopbarSummary();
   }
 
   function setStudioTab(tabKey) {
@@ -7530,16 +7757,23 @@
 
       if (els.studioValidationBanner) {
         if (!data.valid) {
+          expandStudioTopbarForErrors(data.field_errors);
           const firstErr =
             Object.values(data.field_errors || {})[0] || "Sequence validation failed.";
           els.studioValidationBanner.textContent = firstErr;
           els.studioValidationBanner.className = "notice-banner notice-error";
           els.studioValidationBanner.hidden = false;
         } else if (showBannerOnOk) {
+          if (els.studioBaseUrl) {
+            FormValidationController.clearFieldError(els.studioBaseUrl);
+          }
           els.studioValidationBanner.textContent = `Sequence valid (${state.studioReview.enabled_step_count} steps across ${state.studioReview.unique_hosts || 1} host(s)).`;
           els.studioValidationBanner.className = "notice-banner";
           els.studioValidationBanner.hidden = false;
         } else {
+          if (els.studioBaseUrl) {
+            FormValidationController.clearFieldError(els.studioBaseUrl);
+          }
           els.studioValidationBanner.hidden = true;
         }
       }
@@ -7761,6 +7995,9 @@
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) {
+        if (data.validation?.field_errors) {
+          expandStudioTopbarForErrors(data.validation.field_errors);
+        }
         if (els.studioValidationBanner) {
           const msg = data.validation?.field_errors
             ? Object.values(data.validation.field_errors)[0]
@@ -7865,6 +8102,13 @@
 
     const openStudioSavePanel = () => {
       if (!els.studioPresetSavePanel) return;
+      if (state.studioTopbarCollapsed) {
+        setStudioTopbarCollapsed(false, {
+          persist: false,
+          announce: false,
+          immediate: true,
+        });
+      }
       if (els.studioPresetNameInput) {
         els.studioPresetNameInput.value =
           (state.scenario.name || "").trim() || "Ordered API Sequence";
@@ -8007,9 +8251,11 @@
         sidebarEl.value = studioEl.value;
         markFormDirty(true);
         updateOsWarningBanner();
+        syncStudioTopbarSummary();
       });
       sidebarEl.addEventListener("input", () => {
         studioEl.value = sidebarEl.value;
+        syncStudioTopbarSummary();
       });
     };
     bindSync(els.studioConcurrency, els.cfgConcurrency);
@@ -8022,14 +8268,19 @@
         state.scenario.name = els.studioSeqName.value;
         markFormDirty(true);
         renderSidebarSequenceSummary();
+        syncStudioTopbarSummary();
       });
     }
     if (els.studioBaseUrl) {
       els.studioBaseUrl.addEventListener("input", () => {
         state.scenario.base_url = els.studioBaseUrl.value;
+        FormValidationController.clearFieldError(els.studioBaseUrl);
         markFormDirty(true);
+        syncStudioTopbarSummary();
       });
     }
+
+    initStudioTopbarControls();
 
     if (els.studioAddDefaultHeaderBtn) {
       els.studioAddDefaultHeaderBtn.addEventListener("click", () => {

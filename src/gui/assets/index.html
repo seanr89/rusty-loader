@@ -845,7 +845,28 @@
         A benchmark run is currently active. Sequence editing is locked in read-only inspection mode until the run completes or stops.
       </div>
 
-      <section class="panel studio-topbar-panel" aria-label="Sequence Configuration and Controls">
+      <section id="studio-topbar-panel" class="panel studio-topbar-panel" aria-label="Sequence Configuration and Controls">
+        <div id="studio-topbar-compact-bar" class="studio-topbar-compact-bar">
+          <div class="studio-topbar-summary-cluster">
+            <strong id="studio-topbar-summary-title" class="studio-topbar-summary-title">Unsaved Sequence</strong>
+            <div id="studio-topbar-summary-pills" class="studio-topbar-summary-pills">
+              <span id="studio-topbar-summary-workload" class="badge badge-idle mono">50 VUs &middot; 30s</span>
+              <span id="studio-topbar-summary-base-url" class="badge badge-idle mono studio-topbar-summary-url" hidden></span>
+              <span id="studio-topbar-summary-auth" class="badge badge-idle">Auth: Off</span>
+            </div>
+          </div>
+          <div class="studio-topbar-compact-actions">
+            <button id="studio-validate-btn" type="button" class="btn btn-secondary btn-sm">Validate</button>
+            <button id="studio-dry-run-btn" type="button" class="btn btn-secondary btn-sm">Dry-Run (1 VU)</button>
+            <button id="studio-start-btn" type="button" class="btn btn-primary btn-sm">Start Load Test</button>
+            <button id="studio-topbar-toggle-btn" type="button" class="btn btn-secondary btn-sm studio-topbar-toggle-btn" aria-expanded="true" aria-controls="studio-topbar-body">
+              <span class="studio-topbar-chevron" aria-hidden="true">&#9662;</span>
+              <span id="studio-topbar-toggle-label">Collapse</span>
+            </button>
+          </div>
+        </div>
+
+        <div id="studio-topbar-body" class="studio-topbar-body">
         <div class="studio-preset-row">
           <div class="field studio-preset-select-wrap">
             <label for="studio-preset-select">Saved Presets &amp; Recent Configurations</label>
@@ -908,11 +929,6 @@
           <div class="field">
             <label for="studio-timeout">Default Timeout</label>
             <input id="studio-timeout" type="text" value="5000ms" class="control-input mono">
-          </div>
-          <div class="studio-actions-bar">
-            <button id="studio-validate-btn" type="button" class="btn btn-secondary">Validate</button>
-            <button id="studio-dry-run-btn" type="button" class="btn btn-secondary">Dry-Run (1 VU)</button>
-            <button id="studio-start-btn" type="button" class="btn btn-primary">Start Load Test</button>
           </div>
         </div>
 
@@ -1104,6 +1120,7 @@
             </div>
           </div>
         </details>
+        </div>
 
         <div id="studio-validation-banner" class="notice-banner" hidden role="status"></div>
       </section>
