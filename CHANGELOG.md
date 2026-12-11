@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 <!-- Add user-facing release notes for upcoming changes here (optional `<!-- next-version: X.Y.Z -->`). -->
 
+## [1.3.0] - 2026-12-11
+
+`). -->
+
+### Features
+- **gui**: Allow collapsing the Sequence Studio presets and configuration panel (#27) (`314bea4`)
+
 ## [1.2.0] - 2026-12-11
 
 `). -->
