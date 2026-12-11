@@ -144,6 +144,13 @@ pub fn run_desktop_app(initial_config: Option<BenchmarkConfigInput>) -> Result<(
                         .save_file();
                     let _ = resp.send(chosen);
                 }
+                NativeDialogRequest::OpenOpenApiFile { resp } => {
+                    let chosen = rfd::FileDialog::new()
+                        .set_title("Import OpenAPI Specification")
+                        .add_filter("OpenAPI Specification", &["json", "yaml", "yml"])
+                        .pick_file();
+                    let _ = resp.send(chosen);
+                }
             },
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,

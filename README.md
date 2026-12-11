@@ -68,9 +68,10 @@ High-performance, concurrent command-line HTTP/REST API load testing tool writte
 | :--- | :--- | :--- |
 | **Auth** | `src/auth.rs` | `TokenManager`, isolated `auth_client`, single-flight `TokenSlot` refresh & `401` coalescing, `execute_auth_test()`, and secret redaction |
 | **Changelog** | `src/changelog.rs` | Compile-time embedded `CHANGELOG.md` (`include_str!`), release parser, and `/api/about` + `/api/changelog` models |
-| **CLI** | `src/cli.rs` | `clap` derive parser, HTTP method enum, `--auth-*` flags, `--changelog` flag, human-friendly duration/timeout/header parsers |
+| **CLI** | `src/cli.rs` | `clap` derive parser, HTTP method enum, `--openapi*` & `--auth-*` flags, `--changelog` flag, human-friendly duration/timeout/header parsers |
 | **Config** | `src/config.rs` | Validated `BenchmarkConfig` builder, URL/scheme checks, `@file` body payload resolution, and auth/setup validation & redaction |
 | **Client** | `src/client.rs` | `HttpClientFactory` tuning `reqwest::Client` connection pools and TCP socket options |
+| **OpenAPI** | `src/openapi/` | OpenAPI 3.0 / 3.1 JSON & YAML parser, cycle/depth-safe local `$ref` resolver, deterministic JSON body synthesizer, and Single/Sequence config mapper |
 | **OS** | `src/os/` | Non-blocking `libc::getrlimit(RLIMIT_NOFILE)` inspection, soft-limit auto-raise, and `ulimit -n` warnings |
 | **Presets** | `src/presets.rs` | Local saved preset & recent configuration store (`presets.json` with `0600` permissions) and redacted CLI formatter |
 | **Scenario** | `src/scenario/` | Multi-step sequence & `RunSetup`/`VuSetup` compiler, `Regex`/`JsonList` extractors, cross-phase lineage review, and redacted 1-VU dry-run |
@@ -164,6 +165,13 @@ Usage: rusty-loader [OPTIONS] --url <URL>
 | `-t` | `--timeout <TIMEOUT>` | `5000ms` | Per-request timeout (`100ms`, `5s`, or raw milliseconds `2000`) |
 | | `--ramp-up <DURATION>` | `0s` | Ramp-up time to linearly spawn workers up to `--concurrency` (`10s`, `1m`, or raw seconds) |
 | | `--scenario <PATH>` | `None` | Path to a multi-step sequence / setup scenario JSON file (does not require `--url`) |
+| | `--openapi <PATH>` | `None` | Path to an OpenAPI 3.0 / 3.1 JSON or YAML specification file (does not require `--url`) |
+| | `--openapi-server <URL>` | `None` | Override the server / base URL when ingesting an OpenAPI specification |
+| | `--openapi-op <OP>` | `[]` | Select and order OpenAPI operations by `operationId` or `METHOD:/path`; repeatable |
+| | `--openapi-tag <TAG>` | `[]` | Filter OpenAPI operations by tag; repeatable |
+| | `--openapi-include-optional` | `false` | Enable optional query and header parameters from an OpenAPI specification |
+| | `--openapi-mode <MODE>` | `auto` | Generated config mode from OpenAPI (`auto`, `single`, or `sequence`) |
+| | `--export-scenario <PATH>` | `None` | Write the generated scenario JSON configuration to disk and exit without sending load |
 | | `--review` | `false` | Validate config, auth, and cross-phase variable lineage without sending traffic |
 | | `--dry-run` | `false` | Execute a 1-VU, 1-iteration trace (`Auth → RunSetup → VuSetup → Iteration`) with secrets redacted |
 | | `--auth-url <URL>` | `None` | Token acquisition endpoint URL (enables dynamic auth when specified) |
@@ -304,6 +312,7 @@ rusty-loader --ui-serve --gui-open
 ```
 
 - **Configuration Builder & Presets:** Configure target URL, HTTP method, concurrency, duration, ramp-up, timeout, repeatable headers (with masked sensitive values), inline/file payloads via a native macOS file picker, **Authentication (Access Token)** (`#cfg-auth-details`, including **Test Token Request** via `POST /api/auth/test`), and **Pre-Run Setup Steps** (`#cfg-setup-details` with variable chip insertion). Save and select reusable presets or recent runs stored with `0600` permissions at `~/Library/Application Support/rusty-loader/presets.json` (overridable via `RUSTY_LOADER_CONFIG_DIR`) with automatic secret redaction.
+- **OpenAPI Specification Importer (`Import OpenAPI…`):** Open the Operation Picker modal from the Configuration sidebar or Sequence Studio toolbar to load OpenAPI 3.0 / 3.1 specs (native `.json`/`.yaml`/`.yml` macOS file picker in `--desktop`, file upload or JSON/YAML paste in `--ui-serve`), choose/customize target servers and variables, filter and order operations, preview synthesized payloads and auth variables, and load into Single Request mode or replace/append Sequence Studio steps.
 - **Sequence Studio (Ordered Multi-Step API Sequences):** Switch from **Live Monitor** to the full-width **Sequence Studio** screen in the top bar (or click **Convert to Multi-Step Sequence…**) to configure shared **Authentication (Access Token)** (`#studio-auth-details`), split **Pre-Run Setup (`Run Setup` / `Per-VU Setup`)** and **Load Sequence (`Every Iteration`)** pipelines, toggle per-step `Use Auth Token` (`use_auth`), edit `Regex` capture-group and `JsonList` wildcard extractors with optional `fallback` values, wire variables via **`Use in Next Step →`** or dry-run **`+ Extract Field`**, review cross-phase lineage, dry-run (`Auth → RunSetup → VuSetup → Iteration` with secret redaction), import/export JSON, and benchmark stacked user journeys (`Login` → `Create` → `Checkout`).
 - **History & Configurations Workspace:** Switch to **History & Configurations** in the top bar (`--desktop`, `--ui-serve`, and read-only `--gui`) to browse persisted run statuses (**Completed**, **Stopped**, **Failed**) saved with `0600` atomic writes alongside `presets.json` in `run_history.json`, filter/search runs, inspect or compare any two runs, export **JSON** / **CSV** / **PDF** reports for any historical run (including runs restored across restarts), promote recent configurations into saved presets, and delete individual items or bulk-clear run history / recent configurations with inline confirmation without affecting active runs.
 - **Multi-Run Telemetry & Clear View:** Start and gracefully stop sequential runs (`Cmd+Enter` / `Cmd+.`) while streaming real-time KPIs, Canvas 2D charts (throughput/VUs, windowed HDR latency percentiles, status/error classes), per-step & journey completion tables, and cumulative HDR summaries. Use the **KPI Refresh** selector (**Live** / **5s** / **10s**, persisted in `localStorage`) to control how often **Live Throughput** and **Window Latency (p50 / p95 / p99)** update without altering `250ms` chart or export fidelity, and click **Clear View** on the Live Monitor toolbar to return the telemetry view to an idle state without deleting saved configurations or run history.
@@ -328,6 +337,12 @@ rusty-loader --scenario checkout_flow.json -c 100 -d 60s --output-json report.js
 
 # Open an existing scenario JSON directly inside the macOS Desktop Sequence Studio
 rusty-loader --desktop --scenario checkout_flow.json
+
+# Ingest an OpenAPI 3.0/3.1 JSON or YAML spec, review, dry-run, or export a scenario JSON
+rusty-loader --openapi openapi.yaml --openapi-op createOrder --openapi-op getOrder --review
+rusty-loader --openapi openapi.yaml --openapi-server https://staging.example.com/v1 --export-scenario orders_flow.json
+rusty-loader --openapi openapi.yaml --openapi-op getOrder --dry-run
+rusty-loader --desktop --openapi openapi.yaml
 ```
 
 ### Scoped Lifecycle & Enhanced Extractors (`Regex` & `JsonList`)

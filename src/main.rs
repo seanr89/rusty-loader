@@ -5,8 +5,9 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use clap::parser::ValueSource;
 use clap::{ArgMatches, CommandFactory, FromArgMatches};
+use rusty_loader::auth::redact_auth_config;
 use rusty_loader::changelog::full_changelog;
-use rusty_loader::cli::{parse_header, Cli};
+use rusty_loader::cli::{parse_header, Cli, CliOpenApiMode};
 #[cfg(feature = "gui")]
 use rusty_loader::config::redact_config_input;
 use rusty_loader::config::{
@@ -22,14 +23,21 @@ use rusty_loader::gui::{
 #[cfg(feature = "gui")]
 use rusty_loader::metrics::snapshot::{current_timestamp_ms, TelemetryPhase};
 use rusty_loader::metrics::snapshot::{TelemetryHub, TelemetrySnapshot};
+use rusty_loader::openapi::{
+    generate_config_from_file, OpenApiGenerateOptions, OpenApiTargetMode,
+};
 use rusty_loader::os::{check_and_warn_os_limits, OsLimits};
 #[cfg(feature = "gui")]
 use rusty_loader::os::raise_nofile_soft_limit;
 #[cfg(feature = "gui")]
 use rusty_loader::presets::PresetStore;
-use rusty_loader::reporter::{report_results_with_snapshots, spawn_live_progress_bar};
+use rusty_loader::reporter::{
+    report_results_with_snapshots, spawn_live_progress_bar, write_export_bytes,
+};
 use rusty_loader::scenario::{
-    execute_dry_run, load_scenario_file, render_dry_run_report, render_review_report, RequestMode,
+    execute_dry_run, load_scenario_file, render_dry_run_report, render_review_report,
+    ApiStepInput, RequestMode, ScenarioConfigInput, StepAssertionsInput, StepFailurePolicy,
+    StepLifecyclePhase,
 };
 
 fn main() -> Result<()> {
@@ -81,12 +89,11 @@ fn is_cli_flag_explicit(matches: &ArgMatches, id: &str) -> bool {
     matches!(matches.value_source(id), Some(ValueSource::CommandLine))
 }
 
-fn load_scenario_with_cli_overrides(
+fn apply_cli_overrides_to_input(
     cli: &Cli,
     matches: &ArgMatches,
-    scenario_path: &std::path::Path,
-) -> Result<BenchmarkConfigInput> {
-    let mut input = load_scenario_file(scenario_path)?;
+    input: &mut BenchmarkConfigInput,
+) -> Result<()> {
     if is_cli_flag_explicit(matches, "concurrency") {
         input.concurrency = cli.concurrency;
     }
@@ -111,7 +118,83 @@ fn load_scenario_with_cli_overrides(
     if let Some(cli_auth) = auth_input_from_cli(cli)? {
         input.auth = Some(cli_auth);
     }
+    if input.mode == RequestMode::Single {
+        for raw in &cli.headers {
+            if let Ok((name, value)) = parse_header(raw) {
+                let name_str = name.as_str().to_string();
+                let val_str = value.to_str().unwrap_or("").to_string();
+                if let Some(existing) = input
+                    .headers
+                    .iter_mut()
+                    .find(|h| h.name.eq_ignore_ascii_case(&name_str))
+                {
+                    existing.value = val_str;
+                    existing.enabled = true;
+                } else {
+                    input.headers.push(HeaderEntry {
+                        name: name_str,
+                        value: val_str,
+                        enabled: true,
+                    });
+                }
+            }
+        }
+        if let Some(raw) = cli.body.as_deref() {
+            if let Some(file_path) = raw.strip_prefix('@') {
+                let p = file_path.trim();
+                if !p.is_empty() {
+                    input.body_mode = BodyMode::File;
+                    input.body = None;
+                    input.body_file = Some(p.into());
+                }
+            } else if !raw.is_empty() {
+                input.body_mode = BodyMode::Raw;
+                input.body = Some(raw.to_string());
+                input.body_file = None;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn load_scenario_with_cli_overrides(
+    cli: &Cli,
+    matches: &ArgMatches,
+    scenario_path: &std::path::Path,
+) -> Result<BenchmarkConfigInput> {
+    let mut input = load_scenario_file(scenario_path)?;
+    apply_cli_overrides_to_input(cli, matches, &mut input)?;
     Ok(input)
+}
+
+fn load_openapi_with_cli_overrides(
+    cli: &Cli,
+    matches: &ArgMatches,
+    openapi_path: &std::path::Path,
+) -> Result<BenchmarkConfigInput> {
+    let target_mode = match (cli.openapi_mode, cli.export_scenario.is_some()) {
+        (CliOpenApiMode::Auto, true) => OpenApiTargetMode::Sequence,
+        (CliOpenApiMode::Auto, false) => OpenApiTargetMode::Auto,
+        (CliOpenApiMode::Single, _) => OpenApiTargetMode::Single,
+        (CliOpenApiMode::Sequence, _) => OpenApiTargetMode::Sequence,
+    };
+
+    let opts = OpenApiGenerateOptions {
+        target_mode,
+        selected_operations: cli.openapi_ops.clone(),
+        filter_tags: cli.openapi_tags.clone(),
+        server_url: cli.openapi_server.clone(),
+        include_optional_params: cli.openapi_include_optional,
+        generate_example_bodies: true,
+    };
+
+    let mut result = generate_config_from_file(openapi_path, &opts)?;
+    for warn in &result.warnings {
+        eprintln!("OpenAPI warning [{}]: {}", warn.location, warn.message);
+    }
+
+    apply_cli_overrides_to_input(cli, matches, &mut result.config)?;
+    Ok(result.config)
 }
 
 fn single_input_from_cli(cli: &Cli) -> Result<BenchmarkConfigInput> {
@@ -175,11 +258,86 @@ fn initial_input_from_cli(
         )?));
     }
 
+    if let Some(ref openapi_path) = cli.openapi {
+        return Ok(Some(load_openapi_with_cli_overrides(
+            cli,
+            matches,
+            openapi_path,
+        )?));
+    }
+
     if cli.url.trim().is_empty() {
         return Ok(None);
     }
 
     Ok(Some(single_input_from_cli(cli)?))
+}
+
+fn export_generated_scenario(
+    export_path: &std::path::Path,
+    input: &BenchmarkConfigInput,
+) -> Result<()> {
+    let mut export_cfg = if input.mode == RequestMode::Sequence && input.scenario.is_some() {
+        input.clone()
+    } else {
+        let step = ApiStepInput {
+            id: "step_1".to_string(),
+            name: format!("{} {}", input.method, input.url),
+            enabled: true,
+            phase: StepLifecyclePhase::Iteration,
+            use_auth: input.auth.as_ref().is_some_and(|a| a.enabled),
+            method: input.method,
+            url: input.url.clone(),
+            headers: input.headers.clone(),
+            body_mode: input.body_mode,
+            body: input.body.clone(),
+            body_file: input.body_file.clone(),
+            timeout: None,
+            think_time: None,
+            extractors: Vec::new(),
+            assertions: StepAssertionsInput::default(),
+            on_failure: StepFailurePolicy::AbortIteration,
+        };
+        BenchmarkConfigInput {
+            mode: RequestMode::Sequence,
+            concurrency: input.concurrency,
+            duration: input.duration.clone(),
+            ramp_up: input.ramp_up.clone(),
+            timeout: input.timeout.clone(),
+            output_json: input.output_json.clone(),
+            output_csv: input.output_csv.clone(),
+            output_pdf: input.output_pdf.clone(),
+            auth: input.auth.clone(),
+            setup_steps: input.setup_steps.clone(),
+            scenario: Some(ScenarioConfigInput {
+                schema_version: 1,
+                name: None,
+                base_url: None,
+                default_headers: Vec::new(),
+                initial_variables: Vec::new(),
+                auth: None,
+                setup_steps: Vec::new(),
+                steps: vec![step],
+            }),
+            ..Default::default()
+        }
+    };
+
+    if let Some(ref auth) = export_cfg.auth {
+        export_cfg.auth = Some(redact_auth_config(auth));
+    }
+    if let Some(ref mut sc) = export_cfg.scenario {
+        if let Some(ref auth) = sc.auth {
+            sc.auth = Some(redact_auth_config(auth));
+        }
+    }
+
+    let bytes = serde_json::to_vec_pretty(&export_cfg)
+        .context("failed to serialize generated scenario JSON")?;
+    write_export_bytes(export_path, &bytes)
+        .with_context(|| format!("failed to write exported scenario '{}'", export_path.display()))?;
+    eprintln!("Exported scenario configuration to {}", export_path.display());
+    Ok(())
 }
 
 #[cfg(feature = "gui")]
@@ -218,9 +376,28 @@ async fn run_ui_serve(cli: Cli, matches: ArgMatches) -> Result<()> {
 async fn run_cli_benchmark(cli: Cli, matches: ArgMatches) -> Result<()> {
     let gui_config = GuiConfig::from_cli(&cli)?;
 
+    let loaded_input = if let Some(ref scenario_path) = cli.scenario {
+        Some(load_scenario_with_cli_overrides(&cli, &matches, scenario_path)?)
+    } else if let Some(ref openapi_path) = cli.openapi {
+        Some(load_openapi_with_cli_overrides(&cli, &matches, openapi_path)?)
+    } else {
+        None
+    };
+
+    if let Some(ref export_path) = cli.export_scenario {
+        let export_input = match loaded_input {
+            Some(ref inp) => inp.clone(),
+            None => single_input_from_cli(&cli)?,
+        };
+        export_generated_scenario(export_path, &export_input)?;
+        if !cli.review && !cli.dry_run {
+            return Ok(());
+        }
+    }
+
     if cli.review {
-        let input = match cli.scenario.as_deref() {
-            Some(path) => load_scenario_with_cli_overrides(&cli, &matches, path)?,
+        let input = match loaded_input {
+            Some(inp) => inp,
             None => single_input_from_cli(&cli)?,
         };
         let (report, review_opt) = validate_input_with_review(&input, Some(OsLimits::detect()));
@@ -245,8 +422,7 @@ async fn run_cli_benchmark(cli: Cli, matches: ArgMatches) -> Result<()> {
     }
 
     #[cfg_attr(not(feature = "gui"), allow(unused_variables))]
-    let (config, cli_input_opt) = if let Some(ref scenario_path) = cli.scenario {
-        let input = load_scenario_with_cli_overrides(&cli, &matches, scenario_path)?;
+    let (config, cli_input_opt) = if let Some(input) = loaded_input {
         let cfg = BenchmarkConfig::from_input(input.clone())?;
         (cfg, Some(input))
     } else {
@@ -265,6 +441,10 @@ async fn run_cli_benchmark(cli: Cli, matches: ArgMatches) -> Result<()> {
         if !trace.completed {
             anyhow::bail!("dry-run iteration failed or aborted");
         }
+        return Ok(());
+    }
+
+    if cli.export_scenario.is_some() {
         return Ok(());
     }
 

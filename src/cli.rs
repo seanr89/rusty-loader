@@ -19,7 +19,7 @@ pub struct Cli {
     #[arg(
         short = 'u',
         long = "url",
-        required_unless_present_any = ["changelog", "desktop", "ui_serve", "scenario"],
+        required_unless_present_any = ["changelog", "desktop", "ui_serve", "scenario", "openapi"],
         default_value = ""
     )]
     pub url: String,
@@ -27,6 +27,34 @@ pub struct Cli {
     /// Path to an ordered multi-step API sequence scenario JSON file
     #[arg(long = "scenario")]
     pub scenario: Option<PathBuf>,
+
+    /// Path to an OpenAPI 3.0 / 3.1 specification file (JSON or YAML)
+    #[arg(long = "openapi", conflicts_with = "scenario")]
+    pub openapi: Option<PathBuf>,
+
+    /// Override the server / base URL when ingesting an OpenAPI specification
+    #[arg(long = "openapi-server")]
+    pub openapi_server: Option<String>,
+
+    /// Select and order OpenAPI operations by operationId or METHOD:/path (repeatable)
+    #[arg(long = "openapi-op")]
+    pub openapi_ops: Vec<String>,
+
+    /// Filter OpenAPI operations by tag (repeatable)
+    #[arg(long = "openapi-tag")]
+    pub openapi_tags: Vec<String>,
+
+    /// Enable optional query and header parameters from an OpenAPI specification
+    #[arg(long = "openapi-include-optional", default_value_t = false)]
+    pub openapi_include_optional: bool,
+
+    /// Configuration mode generated from an OpenAPI specification (auto, single, or sequence)
+    #[arg(long = "openapi-mode", default_value = "auto", ignore_case = true)]
+    pub openapi_mode: CliOpenApiMode,
+
+    /// Write the generated scenario JSON configuration to disk and exit without sending load traffic
+    #[arg(long = "export-scenario")]
+    pub export_scenario: Option<PathBuf>,
 
     /// Validate and print the pre-run API sequence review without sending load traffic
     #[arg(long = "review", default_value_t = false)]
@@ -175,6 +203,16 @@ pub enum CliAuthScope {
     #[default]
     Shared,
     PerVu,
+}
+
+/// Target mode selected via `--openapi-mode`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
+#[clap(rename_all = "kebab-case")]
+pub enum CliOpenApiMode {
+    #[default]
+    Auto,
+    Single,
+    Sequence,
 }
 
 /// Supported HTTP methods for load testing.

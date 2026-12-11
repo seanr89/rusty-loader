@@ -225,6 +225,9 @@ async fn test_gui_static_assets_and_meta_header_redaction() {
     assert!(html.contains(r#"id="studio-pipeline-list""#));
     assert!(html.contains(r#"id="step-phase-select""#));
     assert!(html.contains(r#"id="step-use-auth-checkbox""#));
+    assert!(html.contains(r#"id="openapi-dialog""#));
+    assert!(html.contains(r#"id="sidebar-import-openapi-btn""#));
+    assert!(html.contains(r#"id="studio-import-openapi-btn""#));
     assert!(!html.contains("https://"));
     assert!(!html.contains("http://"));
 
@@ -248,6 +251,7 @@ async fn test_gui_static_assets_and_meta_header_redaction() {
     assert!(css.contains(".phase-badge"));
     assert!(css.contains(".flow-pill-auth"));
     assert!(css.contains(".flow-pill-no-auth"));
+    assert!(css.contains(".openapi-dialog"));
     assert!(css.contains(".extractor-card"));
     assert!(css.contains(".dry-run-extract-chip"));
     assert!(!css.contains("https://"));
@@ -918,6 +922,130 @@ async fn test_interactive_auth_test_endpoint_session_guard_and_redaction() {
     assert!(auth_meta.enabled);
     assert_eq!(auth_meta.variable_name, "access_token");
     assert!(!auth_meta.target_preview.contains("test-btn-secret"));
+
+    manager.shutdown().await;
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn test_interactive_openapi_inspect_and_generate_endpoints() {
+    let dir = TempDir::new().unwrap();
+    let manager = Arc::new(RunManager::load_from_dir(dir.path().to_path_buf()).unwrap());
+    let presets = Arc::new(PresetStore::load_from_dir(dir.path().to_path_buf()).unwrap());
+
+    let handle = start_interactive_gui_server(
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+        Arc::clone(&manager),
+        Arc::clone(&presets),
+        None,
+        None,
+    )
+    .await
+    .expect("interactive server binds");
+
+    let base_url = handle.url();
+    let token = handle.session_token().to_string();
+    let client = local_http_client();
+
+    let spec_yaml = r#"
+openapi: 3.0.3
+info:
+  title: Interactive API
+  version: 1.2.0
+servers:
+  - url: https://api.interactive.example/v1
+paths:
+  /pets:
+    get:
+      operationId: listPets
+      tags: [Pets]
+      responses:
+        "200":
+          description: ok
+    post:
+      operationId: createPet
+      tags: [Pets]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                  example: Mochi
+      responses:
+        "201":
+          description: created
+"#;
+
+    // 1. Unauthenticated /api/openapi/inspect must return 401
+    let unauth = client
+        .post(format!("{base_url}/api/openapi/inspect"))
+        .json(&serde_json::json!({ "content": spec_yaml }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+    // 2. Authenticated /api/openapi/inspect parses YAML spec and returns catalog
+    let inspect_resp = client
+        .post(format!("{base_url}/api/openapi/inspect"))
+        .header("X-RL-Session", &token)
+        .json(&serde_json::json!({
+            "content": spec_yaml,
+            "filename": "pets.yaml"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(inspect_resp.status(), StatusCode::OK);
+    let inspect_json: serde_json::Value = inspect_resp.json().await.unwrap();
+    assert_eq!(inspect_json["catalog"]["title"], "Interactive API");
+    assert_eq!(inspect_json["catalog"]["operations"].as_array().unwrap().len(), 2);
+
+    // 3. Authenticated /api/openapi/generate produces Sequence BenchmarkConfigInput
+    let gen_resp = client
+        .post(format!("{base_url}/api/openapi/generate"))
+        .header("X-RL-Session", &token)
+        .json(&serde_json::json!({
+            "content": spec_yaml,
+            "filename": "pets.yaml",
+            "options": {
+                "target_mode": "sequence",
+                "selected_operations": ["createPet", "listPets"],
+                "server_url": "https://override.example/v2",
+                "include_optional_params": false,
+                "generate_example_bodies": true
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(gen_resp.status(), StatusCode::OK);
+    let gen_json: serde_json::Value = gen_resp.json().await.unwrap();
+    assert_eq!(gen_json["config"]["mode"], "sequence");
+    assert_eq!(
+        gen_json["config"]["scenario"]["base_url"],
+        "https://override.example/v2"
+    );
+    let steps = gen_json["config"]["scenario"]["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[0]["id"], "create_pet");
+    assert_eq!(steps[1]["id"], "list_pets");
+
+    // 4. Invalid spec returns 400 BAD_REQUEST
+    let bad_resp = client
+        .post(format!("{base_url}/api/openapi/inspect"))
+        .header("X-RL-Session", &token)
+        .json(&serde_json::json!({
+            "content": "{\"swagger\":\"2.0\"}",
+            "filename": "legacy.json"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_resp.status(), StatusCode::BAD_REQUEST);
 
     manager.shutdown().await;
     handle.shutdown().await;
