@@ -1,12 +1,12 @@
 <p align="center">
-  <img src="docs/assets/rusty-loader-banner.svg" alt="rusty-loader — High-Concurrency Rust HTTP Load Generator & Real-Time HDR Telemetry" width="100%">
+  <img src="docs/assets/rusty-loader-banner.svg" alt="RustyLoader — High-Concurrency Rust HTTP Load Generator & Real-Time HDR Telemetry" width="100%">
 </p>
 
-# rusty-loader (`api-load-tester`)
+# RustyLoader (`rusty-loader` / `api-load-tester`)
 
 High-performance, concurrent command-line HTTP/REST API load testing tool written in Rust.
 
-`rusty-loader` (also installed as the binary alias `api-load-tester`) is engineered to drive sustained workloads at a default baseline of **50 concurrent virtual users (VUs)** while recording sub-millisecond High Dynamic Range (HDR) latency percentiles (`p50`, `p90`, `p95`, `p99`, `p99.9`), throughput (requests/sec and transfer rate), HTTP status distributions, and categorized transport errors—all within a **`< 50 MB` Resident Set Size (RSS)** memory footprint.
+**RustyLoader** (installed as the CLI binary `rusty-loader` and alias `api-load-tester`) is engineered to drive sustained workloads at a default baseline of **50 concurrent virtual users (VUs)** while recording sub-millisecond High Dynamic Range (HDR) latency percentiles (`p50`, `p90`, `p95`, `p99`, `p99.9`), throughput (requests/sec and transfer rate), HTTP status distributions, and categorized transport errors—all within a **`< 50 MB` Resident Set Size (RSS)** memory footprint.
 
 ---
 
@@ -103,7 +103,7 @@ cargo install --path .
 
 ### macOS Application Bundle (Makefile)
 
-You can package `rusty-loader` as a signed macOS `.app` bundle (`rusty-loader.app`) with version metadata populated automatically from `Cargo.toml`, install it locally, and update an existing installation in-place via the root `Makefile`:
+You can package RustyLoader as a signed macOS `.app` bundle (`rusty-loader.app`, displayed as **RustyLoader**) with version metadata populated automatically from `Cargo.toml`, install it locally, and update an existing installation in-place via the root `Makefile`:
 
 ```bash
 # Build the release binary (cargo build --release)
@@ -462,7 +462,7 @@ ulimit -n
 ulimit -n 65536
 ```
 
-If `ulimit -n` is below `4096`, `rusty-loader` emits a non-fatal warning to `stderr` prior to starting the benchmark:
+If `ulimit -n` is below `4096`, RustyLoader emits a non-fatal warning to `stderr` prior to starting the benchmark:
 ```text
 Warning: OS file descriptor limit is 256 (recommended >= 4096). Run 'ulimit -n 65536' before testing.
 ```

@@ -549,7 +549,7 @@ fn parse_path_item(
             "unsupported_method",
             &format!("{} {path_key}", key.to_ascii_uppercase()),
             format!(
-                "HTTP method '{}' on '{path_key}' is not supported by rusty-loader (supported: GET, POST, PUT, PATCH, DELETE, HEAD)",
+                "HTTP method '{}' on '{path_key}' is not supported by RustyLoader (supported: GET, POST, PUT, PATCH, DELETE, HEAD)",
                 key.to_ascii_uppercase()
             ),
         );

@@ -44,6 +44,7 @@ fn test_embedded_changelog_and_latest_release_notes() {
     assert!(latest.notes.contains("### Features"));
 
     let about = about_payload();
+    assert_eq!(APP_NAME, "RustyLoader");
     assert_eq!(about.name, APP_NAME);
     assert_eq!(about.version, APP_VERSION);
     assert_eq!(about.release_count, releases.len());

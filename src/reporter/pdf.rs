@@ -312,7 +312,7 @@ impl PdfCanvas {
             MARGIN,
             752.0,
             COLOR_MUTED,
-            &format!("Generated offline by rusty-loader v{app_version}"),
+            &format!("Generated offline by RustyLoader v{app_version}"),
         );
         self.text_right(
             FONT_REGULAR,
@@ -601,7 +601,7 @@ fn draw_page_one(canvas: &mut PdfCanvas, report: &ExportReport, total_pages: usi
         MARGIN + 14.0,
         58.0,
         COLOR_WHITE,
-        &format!("rusty-loader v{} -- Load Test Report", report.app_version),
+        &format!("RustyLoader v{} -- Load Test Report", report.app_version),
     );
     let subtitle = match report.preset_name {
         Some(ref name) if !name.trim().is_empty() => format!(
