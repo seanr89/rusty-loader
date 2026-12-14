@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 <!-- Add user-facing release notes for upcoming changes here (optional `<!-- next-version: X.Y.Z -->`). -->
 
+## [1.4.0] - 2026-12-14
+
+`). -->
+
+### Features
+- **branding**: Update user-facing display name to RustyLoader (#32) (`44ffa18`)
+
 ## [1.3.0] - 2026-12-11
 
 `). -->
