@@ -1,4 +1,5 @@
 APP_NAME ?= rusty-loader
+APP_DISPLAY_NAME ?= RustyLoader
 APP_DIR ?= /Applications
 BUNDLE_ID ?= com.seanr89.rusty-loader
 CODESIGN_IDENTITY ?= -
@@ -7,6 +8,7 @@ BUNDLE_SCRIPT := ./scripts/macos_bundle.sh
 
 BUNDLE_ENV := \
 	APP_NAME="$(APP_NAME)" \
+	APP_DISPLAY_NAME="$(APP_DISPLAY_NAME)" \
 	APP_DIR="$(APP_DIR)" \
 	BUNDLE_ID="$(BUNDLE_ID)" \
 	CODESIGN_IDENTITY="$(CODESIGN_IDENTITY)" \
@@ -15,7 +17,7 @@ BUNDLE_ENV := \
 .PHONY: help build macos-icon macos-bundle macos-install macos-update macos-uninstall changelog-preview changelog-update changelog-test
 
 help:
-	@echo "rusty-loader (v$(VERSION)) Makefile targets:"
+	@echo "RustyLoader (v$(VERSION)) Makefile targets:"
 	@echo ""
 	@echo "  make build              Build the release binary (cargo build --release)"
 	@echo "  make macos-icon         Generate packaging/macos/rusty-loader.icns from master icon"
@@ -29,6 +31,7 @@ help:
 	@echo ""
 	@echo "Configurable variables:"
 	@echo "  APP_NAME=$(APP_NAME)"
+	@echo "  APP_DISPLAY_NAME=$(APP_DISPLAY_NAME)"
 	@echo "  APP_DIR=$(APP_DIR)"
 	@echo "  BUNDLE_ID=$(BUNDLE_ID)"
 	@echo "  CODESIGN_IDENTITY=$(CODESIGN_IDENTITY)"

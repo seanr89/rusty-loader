@@ -2,8 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Application package name from `Cargo.toml`.
-pub const APP_NAME: &str = env!("CARGO_PKG_NAME");
+/// User-facing application display name.
+pub const APP_NAME: &str = "RustyLoader";
 
 /// Current semantic version from `Cargo.toml`.
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -73,7 +73,7 @@ pub struct ChangelogPayload {
 /// Application metadata and latest release notes returned by `GET /api/about`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AboutPayload {
-    /// Application name (`rusty-loader`).
+    /// Application name (`RustyLoader`).
     pub name: String,
     /// Current compiled version (`CARGO_PKG_VERSION`).
     pub version: String,

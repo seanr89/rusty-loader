@@ -263,6 +263,9 @@ fn test_pdf_export_structure_page_count_redaction_and_winansi() {
     assert!(pdf1_text.trim_end().ends_with("%%EOF"));
     assert!(pdf1_text.contains("/Count 1"));
     assert!(pdf1_text.contains("Page 1 of 1"));
+    assert!(pdf1_text.contains("RustyLoader v"));
+    assert!(pdf1_text.contains("Generated offline by RustyLoader v"));
+    assert!(!pdf1_text.contains("rusty-loader"));
     assert!(pdf1_text.contains("[REDACTED]"));
     assert!(pdf1_text.contains("(+"));
     assert!(!pdf1_text.contains("cred_secret"));

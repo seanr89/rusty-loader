@@ -183,7 +183,9 @@ async fn test_gui_static_assets_and_meta_header_redaction() {
     let html_resp = client.get(&base_url).send().await.expect("GET /");
     assert_eq!(html_resp.status(), StatusCode::OK);
     let html = html_resp.text().await.unwrap();
-    assert!(html.contains("rusty-loader"));
+    assert!(html.contains("RustyLoader"));
+    assert!(!html.contains("<h1>rusty-loader</h1>"));
+    assert!(!html.contains("About rusty-loader"));
     assert!(html.contains(r#"<meta name="color-scheme" content="light dark">"#));
     assert!(!html.contains(r#"href="data:,""#));
     assert!(html.contains(r#"href="data:image/svg+xml;base64,"#));

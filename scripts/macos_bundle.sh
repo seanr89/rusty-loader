@@ -10,6 +10,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 APP_NAME="${APP_NAME:-rusty-loader}"
+APP_DISPLAY_NAME="${APP_DISPLAY_NAME:-RustyLoader}"
 APP_DIR="${APP_DIR:-/Applications}"
 APP_DIR="${APP_DIR/#\~/$HOME}"
 APP_DIR="${APP_DIR%/}"
@@ -185,8 +186,9 @@ cmd_bundle() {
   cp "$BINARY_PATH" "${macos_dir}/${APP_NAME}"
   chmod 755 "${macos_dir}/${APP_NAME}"
 
-  local esc_app_name esc_bundle_id esc_version esc_executable
+  local esc_app_name esc_app_display_name esc_bundle_id esc_version esc_executable
   esc_app_name="$(escape_sed_repl "$APP_NAME")"
+  esc_app_display_name="$(escape_sed_repl "$APP_DISPLAY_NAME")"
   esc_bundle_id="$(escape_sed_repl "$BUNDLE_ID")"
   esc_version="$(escape_sed_repl "$VERSION")"
   esc_executable="$(escape_sed_repl "$executable_name")"
@@ -196,6 +198,7 @@ cmd_bundle() {
   chmod 755 "${macos_dir}/${executable_name}"
 
   sed -e "s/{{APP_NAME}}/${esc_app_name}/g" \
+      -e "s/{{APP_DISPLAY_NAME}}/${esc_app_display_name}/g" \
       -e "s/{{BUNDLE_ID}}/${esc_bundle_id}/g" \
       -e "s/{{VERSION}}/${esc_version}/g" \
       -e "s/{{EXECUTABLE}}/${esc_executable}/g" \
