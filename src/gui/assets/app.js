@@ -1800,7 +1800,7 @@
 
     function isElInvalid(el) {
       if (supportsUserInvalid) {
-        return el.matches(":user-invalid");
+        return el.matches(":user-invalid") || el.classList.contains("user-invalid-fallback");
       }
       return el.classList.contains("user-invalid-fallback");
     }
@@ -1849,17 +1849,23 @@
           icon.textContent = "! ";
           errEl.append(icon, document.createTextNode(message));
         }
+        el.classList.add("user-invalid-fallback");
         if (!supportsUserInvalid) {
           dirtyState.set(el, { hasInteracted: true, hasBlurred: true });
           updateFallbackState(el);
         }
       } else {
         el.setCustomValidity("");
+        el.classList.remove("user-invalid-fallback");
         if (!supportsUserInvalid) {
           updateFallbackState(el);
         }
       }
       syncAria(el, false);
+    }
+
+    function clearFieldError(el) {
+      setFieldError(el, "");
     }
 
     function init(root) {
@@ -1888,6 +1894,7 @@
         const el = e.target;
         if (!el.checkValidity) return;
         el.setCustomValidity("");
+        el.classList.remove("user-invalid-fallback");
         if (!supportsUserInvalid) {
           const st = dirtyState.get(el) || { hasInteracted: false, hasBlurred: false };
           st.hasInteracted = true;
@@ -1943,7 +1950,7 @@
       );
     }
 
-    return { init, setFieldError, syncAria };
+    return { init, setFieldError, clearFieldError, syncAria };
   })();
 
   function parseDurationClientMs(raw, defaultUnit) {
@@ -7757,6 +7764,12 @@
 
       if (els.studioValidationBanner) {
         if (!data.valid) {
+          if (
+            els.studioBaseUrl &&
+            !(data.field_errors && Object.prototype.hasOwnProperty.call(data.field_errors, "scenario.base_url"))
+          ) {
+            FormValidationController.clearFieldError(els.studioBaseUrl);
+          }
           expandStudioTopbarForErrors(data.field_errors);
           const firstErr =
             Object.values(data.field_errors || {})[0] || "Sequence validation failed.";
@@ -8281,6 +8294,7 @@
     }
 
     initStudioTopbarControls();
+    FormValidationController.init(els.studioTopbarPanel);
 
     if (els.studioAddDefaultHeaderBtn) {
       els.studioAddDefaultHeaderBtn.addEventListener("click", () => {

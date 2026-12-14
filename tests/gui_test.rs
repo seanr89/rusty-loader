@@ -296,6 +296,9 @@ async fn test_gui_static_assets_and_meta_header_redaction() {
     assert!(js.contains("setStudioTopbarCollapsed"));
     assert!(js.contains("syncStudioTopbarSummary"));
     assert!(js.contains("expandStudioTopbarForErrors"));
+    assert!(js.contains("function clearFieldError("));
+    assert!(js.contains("return { init, setFieldError, clearFieldError, syncAria };"));
+    assert!(js.contains("FormValidationController.init(els.studioTopbarPanel)"));
     assert!(!js.contains("window.confirm("));
     assert!(!js.contains("window.alert("));
     assert!(!js.contains("innerHTML"));
@@ -1065,4 +1068,60 @@ paths:
 
     manager.shutdown().await;
     handle.shutdown().await;
+}
+
+#[test]
+fn test_gui_form_validation_controller_method_contract() {
+    let js = include_str!("../src/gui/assets/app.js");
+
+    let controller_start = js
+        .find("const FormValidationController = (() => {")
+        .expect("FormValidationController definition must exist in app.js");
+    let controller_slice = &js[controller_start..];
+    let return_marker = "return {";
+    let return_offset = controller_slice
+        .find(return_marker)
+        .expect("FormValidationController must have a return statement");
+    let after_return = &controller_slice[return_offset + return_marker.len()..];
+    let return_end = after_return
+        .find("};")
+        .expect("FormValidationController return object must terminate with };");
+    let exported_raw = &after_return[..return_end];
+    let exported_methods: std::collections::HashSet<&str> = exported_raw
+        .split(',')
+        .map(|s| s.trim().split(':').next().unwrap_or("").trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    assert!(
+        exported_methods.contains("clearFieldError"),
+        "FormValidationController must export clearFieldError; exported: {exported_methods:?}"
+    );
+
+    let call_prefix = "FormValidationController.";
+    let mut called_methods = std::collections::HashSet::new();
+    let mut search_from = 0;
+    while let Some(pos) = js[search_from..].find(call_prefix) {
+        let method_start = search_from + pos + call_prefix.len();
+        let rest = &js[method_start..];
+        let method_end = rest
+            .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .unwrap_or(rest.len());
+        let method_name = &rest[..method_end];
+        if !method_name.is_empty() && rest[method_end..].trim_start().starts_with('(') {
+            called_methods.insert(method_name);
+        }
+        search_from = method_start + method_end;
+    }
+
+    assert!(
+        called_methods.contains("clearFieldError"),
+        "expected at least one FormValidationController.clearFieldError(...) call site"
+    );
+    for method in &called_methods {
+        assert!(
+            exported_methods.contains(method),
+            "FormValidationController.{method}() is called in app.js but not exported in {exported_methods:?}"
+        );
+    }
 }
