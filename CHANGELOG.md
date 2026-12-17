@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 <!-- Add user-facing release notes for upcoming changes here (optional `<!-- next-version: X.Y.Z -->`). -->
 
+## [1.5.0] - 2026-12-17
+
+`). -->
+
+### Features
+- **gui**: Remove Import JSON and Export JSON buttons from Sequence Studio (#31) (`c5d87ce`)
+
+### Bug Fixes
+- **gui**: Export FormValidationController.clearFieldError for sequence and OpenAPI validation (#30) (`3f33bcd`)
+
 ## [1.4.0] - 2026-12-14
 
 `). -->
