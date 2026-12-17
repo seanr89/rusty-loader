@@ -359,9 +359,7 @@
     studioNewBtn: document.getElementById("studio-new-btn"),
     studioSaveBtn: document.getElementById("studio-save-btn"),
     studioSaveAsBtn: document.getElementById("studio-save-as-btn"),
-    studioImportBtn: document.getElementById("studio-import-btn"),
     studioImportOpenapiBtn: document.getElementById("studio-import-openapi-btn"),
-    studioExportBtn: document.getElementById("studio-export-btn"),
     openapiDialog: document.getElementById("openapi-dialog"),
     openapiSpecVersionPill: document.getElementById("openapi-spec-version-pill"),
     openapiChooseFileBtn: document.getElementById("openapi-choose-file-btn"),
@@ -400,7 +398,6 @@
     openapiImportSingleBtn: document.getElementById("openapi-import-single-btn"),
     openapiAppendSeqBtn: document.getElementById("openapi-append-seq-btn"),
     openapiReplaceSeqBtn: document.getElementById("openapi-replace-seq-btn"),
-    studioImportFileInput: document.getElementById("studio-import-file-input"),
     studioPresetSavePanel: document.getElementById("studio-preset-save-panel"),
     studioPresetNameInput: document.getElementById("studio-preset-name-input"),
     studioPresetDescInput: document.getElementById("studio-preset-desc-input"),
@@ -6326,7 +6323,6 @@
       if (
         ctrl.id === "studio-refresh-review-btn" ||
         ctrl.id === "studio-copy-cli-btn" ||
-        ctrl.id === "studio-export-btn" ||
         ctrl.id === "studio-topbar-toggle-btn"
       ) {
         return;
@@ -8036,27 +8032,6 @@
     }
   }
 
-  function importScenarioJsonText(rawText) {
-    const parsed = JSON.parse(rawText);
-    let cfg;
-    if (parsed && parsed.scenario) {
-      cfg = { ...parsed, mode: "sequence" };
-    } else if (parsed && Array.isArray(parsed.steps)) {
-      cfg = {
-        mode: "sequence",
-        concurrency: 50,
-        duration: "30s",
-        ramp_up: "0s",
-        timeout: "5000ms",
-        scenario: parsed,
-      };
-    } else {
-      throw new Error("Expected JSON with a 'scenario' or 'steps' array.");
-    }
-    populateFormConfig(cfg, null, true);
-    setWorkspaceView("studio");
-  }
-
   function initSequenceStudio() {
     bindTabGroup(els.studioWorkspaceTablist, els.studioTabs, (t) => t.dataset.studioTab, setStudioTab);
     bindTabGroup(els.stepSubTablist, els.stepSubTabs, (t) => t.dataset.stepSubtab, setStepSubTab);
@@ -8191,69 +8166,6 @@
         } catch (err) {
           showBanner(err.message, true);
         }
-      });
-    }
-
-    if (els.studioImportBtn) {
-      els.studioImportBtn.addEventListener("click", async () => {
-        if (state.system?.native_dialogs) {
-          try {
-            const resp = await apiFetch("/api/dialog/open-scenario-file", { method: "POST" });
-            const data = await resp.json();
-            if (!resp.ok) throw new Error(data.error || `Import failed (${resp.status})`);
-            if (!data.cancelled && data.config) {
-              populateFormConfig(data.config, null, true);
-              setWorkspaceView("studio");
-            }
-          } catch (err) {
-            showBanner(err.message, true);
-          }
-          return;
-        }
-        els.studioImportFileInput?.click();
-      });
-    }
-
-    if (els.studioImportFileInput) {
-      els.studioImportFileInput.addEventListener("change", async () => {
-        const file = els.studioImportFileInput.files?.[0];
-        if (!file) return;
-        try {
-          const text = await file.text();
-          importScenarioJsonText(text);
-        } catch (err) {
-          showBanner(`Invalid scenario JSON: ${err.message}`, true);
-        } finally {
-          els.studioImportFileInput.value = "";
-        }
-      });
-    }
-
-    if (els.studioExportBtn) {
-      els.studioExportBtn.addEventListener("click", async () => {
-        const cfg = readFormConfig();
-        if (state.system?.native_dialogs) {
-          try {
-            const resp = await apiFetch("/api/dialog/save-scenario-file", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ config: cfg, redact_secrets: true }),
-            });
-            const data = await resp.json();
-            if (!resp.ok) throw new Error(data.error || `Export failed (${resp.status})`);
-            if (!data.cancelled && data.path) showBanner(`Exported sequence JSON to ${data.path}`);
-          } catch (err) {
-            showBanner(err.message, true);
-          }
-          return;
-        }
-        const blob = new Blob([JSON.stringify(cfg, null, 2)], { type: "application/json" });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = "scenario.json";
-        a.click();
-        URL.revokeObjectURL(url);
       });
     }
 

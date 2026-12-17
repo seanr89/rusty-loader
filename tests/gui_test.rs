@@ -229,7 +229,13 @@ async fn test_gui_static_assets_and_meta_header_redaction() {
     assert!(html.contains(r#"id="step-use-auth-checkbox""#));
     assert!(html.contains(r#"id="openapi-dialog""#));
     assert!(html.contains(r#"id="sidebar-import-openapi-btn""#));
+    assert!(html.contains(r#"id="studio-new-btn""#));
+    assert!(html.contains(r#"id="studio-save-btn""#));
+    assert!(html.contains(r#"id="studio-save-as-btn""#));
     assert!(html.contains(r#"id="studio-import-openapi-btn""#));
+    assert!(!html.contains(r#"id="studio-import-btn""#));
+    assert!(!html.contains(r#"id="studio-export-btn""#));
+    assert!(!html.contains(r#"id="studio-import-file-input""#));
     assert!(html.contains(r#"id="studio-topbar-panel""#));
     assert!(html.contains(r#"id="studio-topbar-compact-bar""#));
     assert!(html.contains(r#"id="studio-topbar-body""#));
@@ -299,6 +305,10 @@ async fn test_gui_static_assets_and_meta_header_redaction() {
     assert!(js.contains("function clearFieldError("));
     assert!(js.contains("return { init, setFieldError, clearFieldError, syncAria };"));
     assert!(js.contains("FormValidationController.init(els.studioTopbarPanel)"));
+    assert!(!js.contains("studio-import-btn"));
+    assert!(!js.contains("studio-export-btn"));
+    assert!(!js.contains("studio-import-file-input"));
+    assert!(!js.contains("importScenarioJsonText"));
     assert!(!js.contains("window.confirm("));
     assert!(!js.contains("window.alert("));
     assert!(!js.contains("innerHTML"));
