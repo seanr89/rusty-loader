@@ -11,11 +11,11 @@ use std::path::Path;
 
 pub use mapper::sanitize_var_name;
 pub use model::{
-    OpenApiCatalog, OpenApiError, OpenApiGenerateOptions, OpenApiGenerationResult,
-    OpenApiOperationSummary, OpenApiParamLocation, OpenApiParamPreview, OpenApiSecurityKind,
-    OpenApiSecuritySchemeSummary, OpenApiServerInfo, OpenApiServerVariable, OpenApiTargetMode,
-    OpenApiWarning, MAX_OPENAPI_SPEC_BYTES, MAX_REF_DEPTH, MAX_SCHEMA_SYNTHESIS_DEPTH,
-    MAX_SYNTHESIZED_PROPERTIES,
+    OpenApiAuthCandidate, OpenApiAuthStrategy, OpenApiCatalog, OpenApiError,
+    OpenApiGenerateOptions, OpenApiGenerationResult, OpenApiOperationSummary, OpenApiParamLocation,
+    OpenApiParamPreview, OpenApiSecurityKind, OpenApiSecuritySchemeSummary, OpenApiServerInfo,
+    OpenApiServerVariable, OpenApiTargetMode, OpenApiWarning, MAX_OPENAPI_SPEC_BYTES,
+    MAX_REF_DEPTH, MAX_SCHEMA_SYNTHESIS_DEPTH, MAX_SYNTHESIZED_PROPERTIES,
 };
 
 use mapper::generate_config_from_parsed;

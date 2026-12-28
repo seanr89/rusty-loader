@@ -94,6 +94,11 @@ impl TemplateString {
         }
     }
 
+    /// Returns the compiled segment list for this template.
+    pub fn parts(&self) -> &[TemplatePart] {
+        &self.parts
+    }
+
     /// Returns the deduplicated list of variable names referenced by this template in appearance order.
     pub fn referenced_vars(&self) -> &[String] {
         &self.referenced_vars
@@ -154,6 +159,104 @@ impl TemplateString {
         }
         out
     }
+}
+
+/// Returns `true` when `raw` contains at least one valid `{{var}}` placeholder and no literal secret data.
+///
+/// Only the following safe shapes are preserved during config redaction:
+/// 1. Pure template(s) with non-alphanumeric delimiters only (e.g. `"{{access_token}}"`, `"{{a}}:{{b}}"`).
+/// 2. Standard auth scheme prefix followed by whitespace and template(s) (e.g. `"Bearer {{access_token}}"`).
+/// 3. Cookie/key=value template pair(s) (e.g. `"session={{session_id}}; csrf={{csrf_token}}"`).
+pub fn is_template_only_value(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let Ok(tpl) = parse_template(trimmed) else {
+        return false;
+    };
+    if tpl.is_static() {
+        return false;
+    }
+
+    let parts = tpl.parts();
+    let has_no_alnum = |lit: &str| !lit.chars().any(|ch| ch.is_ascii_alphanumeric());
+
+    // Shape 1: pure template(s) with non-alphanumeric delimiters only.
+    let pure_template = parts.iter().all(|part| match part {
+        TemplatePart::Var(_) => true,
+        TemplatePart::Literal(lit) => has_no_alnum(lit),
+    });
+    if pure_template {
+        return true;
+    }
+
+    // Shape 2: standard auth scheme prefix + whitespace + template(s) + non-alnum delimiters.
+    if let [TemplatePart::Literal(prefix), TemplatePart::Var(_), rest @ ..] = parts {
+        let ends_with_ws = prefix.chars().last().is_some_and(char::is_whitespace);
+        let scheme = prefix.trim().to_ascii_lowercase();
+        let is_known_scheme = matches!(
+            scheme.as_str(),
+            "bearer"
+                | "basic"
+                | "token"
+                | "apikey"
+                | "api-key"
+                | "jwt"
+                | "oauth"
+                | "digest"
+                | "hawk"
+                | "mac"
+        );
+        if ends_with_ws
+            && is_known_scheme
+            && rest.iter().all(|part| match part {
+                TemplatePart::Var(_) => true,
+                TemplatePart::Literal(lit) => has_no_alnum(lit),
+            })
+        {
+            return true;
+        }
+    }
+
+    // Shape 3: cookie/key=value template pair(s) with no trailing alphanumeric literal.
+    let is_key_eq_literal = |lit: &str, is_first: bool| -> bool {
+        let Some(key_part) = lit.strip_suffix('=') else {
+            return false;
+        };
+        let key_trimmed = if is_first {
+            key_part.trim_start()
+        } else {
+            let Some(after_sep) = key_part.trim_start().strip_prefix(';') else {
+                return false;
+            };
+            after_sep.trim_start()
+        };
+        !key_trimmed.is_empty()
+            && key_trimmed
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '-'))
+    };
+
+    let mut expect_var = false;
+    let mut saw_var = false;
+    let mut valid_kv = true;
+    for (idx, part) in parts.iter().enumerate() {
+        match (expect_var, part) {
+            (false, TemplatePart::Literal(lit)) if is_key_eq_literal(lit, idx == 0) => {
+                expect_var = true;
+            }
+            (true, TemplatePart::Var(_)) => {
+                saw_var = true;
+                expect_var = false;
+            }
+            _ => {
+                valid_kv = false;
+                break;
+            }
+        }
+    }
+    valid_kv && saw_var && !expect_var
 }
 
 /// Parses `raw` into a compiled [`TemplateString`], rejecting malformed `{{...}}` tokens.

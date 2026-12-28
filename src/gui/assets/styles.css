@@ -2374,6 +2374,24 @@ textarea.control-input {
   border-color: transparent;
 }
 
+.auth-conflict-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.8rem;
+  padding: 0.5rem 0.65rem;
+}
+
+.review-alert-with-action {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
 .setup-step-card {
   display: flex;
   flex-direction: column;
@@ -2761,6 +2779,38 @@ textarea.control-input {
   border: 1px solid var(--border-subtle);
 }
 
+.openapi-auth-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.6rem 0.75rem;
+  border-radius: 8px;
+  background: var(--surface-muted);
+  border: 1px solid var(--border-subtle);
+}
+
+.openapi-auth-grid {
+  display: grid;
+  grid-template-columns: minmax(190px, 0.9fr) minmax(220px, 1.4fr);
+  gap: 0.65rem;
+  align-items: end;
+}
+
+.openapi-auth-candidates {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+
+.openapi-auth-candidates .btn.is-active {
+  border-color: var(--brand-accent);
+  background: var(--badge-running-bg, var(--surface-elevated));
+  color: var(--brand-accent);
+}
+
 .openapi-picker-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
@@ -2904,6 +2954,7 @@ textarea.control-input {
 
 @media (max-width: 960px) {
   .openapi-options-grid,
+  .openapi-auth-grid,
   .openapi-picker-grid,
   .openapi-filter-bar {
     grid-template-columns: 1fr;

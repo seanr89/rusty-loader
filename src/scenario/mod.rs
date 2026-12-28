@@ -33,8 +33,8 @@ pub use extract::{
     SharedListPool, MAX_EXTRACTION_BODY_BYTES,
 };
 pub use template::{
-    is_builtin_var, is_valid_var_name, parse_template, BuiltInVars, TemplatePart, TemplateString,
-    BUILTIN_VARS,
+    is_builtin_var, is_template_only_value, is_valid_var_name, parse_template, BuiltInVars,
+    TemplatePart, TemplateString, BUILTIN_VARS,
 };
 pub use validate::{
     compile_scenario, compile_scenario_with_context, compile_single_setup, render_review_report,

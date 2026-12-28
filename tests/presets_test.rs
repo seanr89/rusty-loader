@@ -2,7 +2,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use rusty_loader::auth::{
-    AuthBodyMode, AuthConfigInput, AuthFormField, AuthScope, TokenExpiryPolicy, TokenInjection,
+    AuthBodyMode, AuthConfigInput, AuthFormField, AuthScope, AuthSource, StaticFileFormat,
+    TokenExpiryPolicy, TokenInjection,
 };
 use rusty_loader::cli::HttpMethod;
 use rusty_loader::config::{BenchmarkConfigInput, BodyMode, HeaderEntry};
@@ -262,6 +263,7 @@ fn test_preset_store_and_cli_command_redact_auth_and_setup_secrets() {
     let mut cfg = sample_input("https://api.example.com/v1/orders");
     cfg.auth = Some(AuthConfigInput {
         enabled: true,
+        source: AuthSource::HttpEndpoint,
         method: HttpMethod::Post,
         url: "https://svc:auth-url-pass@auth.example.com/oauth/token".to_string(),
         headers: vec![HeaderEntry {
@@ -375,4 +377,53 @@ fn test_preset_store_and_cli_command_redact_auth_and_setup_secrets() {
 
     let raw_cli = format_cli_command(&cfg, false);
     assert!(raw_cli.contains("super-secret-form-credential"));
+}
+
+#[test]
+fn test_format_cli_command_auth_sources_and_template_redaction() {
+    let mut static_cfg = sample_input("https://api.example.com/v1/orders");
+    static_cfg.headers = vec![HeaderEntry {
+        name: "Authorization".to_string(),
+        value: "Bearer {{access_token}}".to_string(),
+        enabled: true,
+    }];
+    static_cfg.auth = Some(AuthConfigInput {
+        enabled: true,
+        source: AuthSource::StaticToken {
+            value: "my-super-secret-static".to_string(),
+        },
+        ..Default::default()
+    });
+    let red_static = format_cli_command(&static_cfg, true);
+    assert!(red_static.contains("--auth-token '[REDACTED]'"));
+    assert!(red_static.contains("'Authorization: Bearer {{access_token}}'"));
+    assert!(!red_static.contains("my-super-secret-static"));
+
+    let mut file_cfg = sample_input("https://api.example.com/v1/orders");
+    file_cfg.auth = Some(AuthConfigInput {
+        enabled: true,
+        source: AuthSource::File {
+            path: PathBuf::from("/tmp/tok.json"),
+            format: StaticFileFormat::Json,
+            token_source: ExtractorSource::JsonPath {
+                path: "$.data.tok".to_string(),
+            },
+        },
+        ..Default::default()
+    });
+    let file_cli = format_cli_command(&file_cfg, true);
+    assert!(file_cli.contains("--auth-file /tmp/tok.json"));
+    assert!(file_cli.contains("--auth-file-format json"));
+    assert!(file_cli.contains("--auth-json-path '$.data.tok'"));
+
+    let mut env_cfg = sample_input("https://api.example.com/v1/orders");
+    env_cfg.auth = Some(AuthConfigInput {
+        enabled: true,
+        source: AuthSource::EnvVar {
+            name: "MY_API_TOKEN".to_string(),
+        },
+        ..Default::default()
+    });
+    let env_cli = format_cli_command(&env_cfg, true);
+    assert!(env_cli.contains("--auth-env MY_API_TOKEN"));
 }

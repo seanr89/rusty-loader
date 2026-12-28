@@ -52,6 +52,15 @@
   function createDefaultAuthConfig() {
     return {
       enabled: false,
+      source: {
+        type: "http_endpoint",
+        value: "",
+        path: "",
+        format: "raw",
+        token_source: { type: "json_path", path: "$.access_token" },
+        name: "",
+      },
+      _staticRevealed: false,
       method: "POST",
       url: "",
       headers: [],
@@ -163,6 +172,9 @@
       baseUrlOverride: "",
       includeOptional: false,
       generateBodies: true,
+      authStrategy: "auto",
+      authTokenUrl: "",
+      authOperation: null,
       busy: false,
     },
   };
@@ -383,6 +395,10 @@
     openapiIncludeOptional: document.getElementById("openapi-include-optional"),
     openapiGenerateBodies: document.getElementById("openapi-generate-bodies"),
     openapiServerVars: document.getElementById("openapi-server-vars"),
+    openapiAuthStrategy: document.getElementById("openapi-auth-strategy"),
+    openapiAuthTokenUrlWrap: document.getElementById("openapi-auth-token-url-wrap"),
+    openapiAuthTokenUrl: document.getElementById("openapi-auth-token-url"),
+    openapiAuthCandidatesWrap: document.getElementById("openapi-auth-candidates-wrap"),
     openapiOpSearch: document.getElementById("openapi-op-search"),
     openapiTagFilter: document.getElementById("openapi-tag-filter"),
     openapiMethodFilter: document.getElementById("openapi-method-filter"),
@@ -436,6 +452,7 @@
     stepUseAuthCheckbox: document.getElementById("step-use-auth-checkbox"),
     stepEnabledCheckbox: document.getElementById("step-enabled-checkbox"),
     stepUrlInput: document.getElementById("step-url-input"),
+    stepPromoteAuthBtn: document.getElementById("step-promote-auth-btn"),
     stepVarChips: document.getElementById("step-var-chips"),
     stepSubTablist: document.getElementById("step-sub-tablist"),
     stepSubTabs: Array.from(document.querySelectorAll('[role="tab"][data-step-subtab]')),
@@ -2170,6 +2187,7 @@
       nameInput.addEventListener("input", () => {
         entry.name = nameInput.value;
         syncSensitiveType();
+        syncAuthConflictBanners();
         markFormDirty(true);
       });
 
@@ -2186,6 +2204,7 @@
       removeBtn.addEventListener("click", () => {
         state.headers.splice(idx, 1);
         renderHeaderRows();
+        syncAuthConflictBanners();
         markFormDirty(true);
       });
 
@@ -2269,13 +2288,128 @@
     return { type: "status_code" };
   }
 
+  function isTemplateOnlyValue(raw) {
+    const trimmed = String(raw || "").trim();
+    if (!trimmed) return false;
+    return /^\{\{\s*[A-Za-z_][A-Za-z0-9_]*\s*\}\}$/.test(trimmed)
+      || /^(?:bearer|basic|token|apikey|api-key|jwt|oauth|digest|hawk|mac)\s+\{\{\s*[A-Za-z_][A-Za-z0-9_]*\s*\}\}$/i.test(trimmed);
+  }
+
+  function syncAuthConflictBanners() {
+    const showConflict = hasRedundantAuthorizationHeaders();
+    for (const prefix of AUTH_PANEL_PREFIXES) {
+      const conflictBanner = document.getElementById(`${prefix}-conflict-banner`);
+      if (!conflictBanner) continue;
+      if (showConflict) {
+        conflictBanner.hidden = false;
+        conflictBanner.replaceChildren();
+        const msg = document.createElement("span");
+        msg.textContent =
+          "Manual Authorization header duplicates BearerHeader auth injection.";
+        const fixBtn = document.createElement("button");
+        fixBtn.type = "button";
+        fixBtn.className = "btn btn-secondary btn-sm";
+        fixBtn.textContent = "Remove redundant Authorization header";
+        fixBtn.addEventListener("click", removeRedundantAuthorizationHeaders);
+        conflictBanner.append(msg, fixBtn);
+      } else {
+        conflictBanner.hidden = true;
+        conflictBanner.replaceChildren();
+      }
+    }
+  }
+
+  function hasRedundantAuthorizationHeaders() {
+    if (!state.auth?.enabled || (state.auth.injection?.type || "bearer_header") !== "bearer_header") {
+      return false;
+    }
+    const isAuthHdr = (h) =>
+      h.enabled !== false && String(h.name || "").trim().toLowerCase() === "authorization";
+    if (state.configMode === "sequence") {
+      if ((state.scenario?.default_headers || []).some(isAuthHdr)) return true;
+      for (const st of [...(state.setupSteps || []), ...(state.scenario?.steps || [])]) {
+        if (st.enabled !== false && st.use_auth !== false && (st.headers || []).some(isAuthHdr)) {
+          return true;
+        }
+      }
+      return false;
+    }
+    return (state.headers || []).some(isAuthHdr);
+  }
+
+  function removeRedundantAuthorizationHeaders() {
+    const keepHeader = (h) =>
+      !(h.enabled !== false && String(h.name || "").trim().toLowerCase() === "authorization");
+    let removed = false;
+
+    if (state.configMode === "sequence") {
+      const prevDef = state.scenario.default_headers.length;
+      state.scenario.default_headers = state.scenario.default_headers.filter(keepHeader);
+      if (state.scenario.default_headers.length !== prevDef) removed = true;
+
+      for (const st of [...(state.setupSteps || []), ...(state.scenario?.steps || [])]) {
+        if (st.enabled !== false && st.use_auth !== false && Array.isArray(st.headers)) {
+          const prev = st.headers.length;
+          st.headers = st.headers.filter(keepHeader);
+          if (st.headers.length !== prev) removed = true;
+        }
+      }
+
+      // Drop orphaned bearer_token initial variable if nothing references it anymore.
+      const serializedRest = JSON.stringify({
+        dh: state.scenario.default_headers,
+        ss: state.setupSteps,
+        st: state.scenario.steps,
+        au: state.auth,
+      });
+      if (!serializedRest.includes("{{bearer_token}}")) {
+        const prevVars = state.scenario.initial_variables.length;
+        state.scenario.initial_variables = state.scenario.initial_variables.filter(
+          (v) => v.name !== "bearer_token"
+        );
+        if (state.scenario.initial_variables.length !== prevVars) removed = true;
+      }
+    } else {
+      const prev = state.headers.length;
+      state.headers = state.headers.filter(keepHeader);
+      if (state.headers.length !== prev) removed = true;
+    }
+
+    if (removed) {
+      markFormDirty(true);
+      renderHeaderRows();
+      renderStudioDefaultHeaders();
+      renderStudioInitialVars();
+      renderPipelineCards();
+      renderStepEditor();
+      syncAuthPanels();
+      if (state.configMode === "sequence") {
+        runSequenceValidation(false);
+      }
+    }
+    return removed;
+  }
+
   function normalizeAuthConfig(rawAuth) {
     const def = createDefaultAuthConfig();
     if (!rawAuth || typeof rawAuth !== "object") return def;
     const inj = rawAuth.injection || {};
     const exp = rawAuth.expiry || {};
+    const rawSrc = rawAuth.source && typeof rawAuth.source === "object" ? rawAuth.source : {};
+    const srcType = rawSrc.type || "http_endpoint";
     return {
       enabled: Boolean(rawAuth.enabled),
+      source: {
+        type: srcType,
+        value: srcType === "static_token" ? rawSrc.value || "" : "",
+        path: srcType === "file" ? rawSrc.path || "" : "",
+        format: srcType === "file" && rawSrc.format === "json" ? "json" : "raw",
+        token_source: normalizeExtractorSource(
+          (srcType === "file" && rawSrc.token_source) || { type: "json_path", path: "$.access_token" }
+        ),
+        name: srcType === "env_var" ? rawSrc.name || "" : "",
+      },
+      _staticRevealed: false,
       method: String(rawAuth.method || "POST").toUpperCase(),
       url: rawAuth.url || "",
       headers: Array.isArray(rawAuth.headers)
@@ -2317,6 +2451,33 @@
     };
   }
 
+  function serializeAuthSource(src) {
+    const t = src?.type || "http_endpoint";
+    if (t === "static_token") {
+      return {
+        type: "static_token",
+        value: src.value || "",
+      };
+    }
+    if (t === "file") {
+      return {
+        type: "file",
+        path: (src.path || "").trim(),
+        format: src.format === "json" ? "json" : "raw",
+        token_source: serializeExtractorSource(
+          src.token_source || { type: "json_path", path: "$.access_token" }
+        ),
+      };
+    }
+    if (t === "env_var") {
+      return {
+        type: "env_var",
+        name: (src.name || "").trim(),
+      };
+    }
+    return { type: "http_endpoint" };
+  }
+
   function serializeAuthInjection(inj) {
     const t = inj?.type || "bearer_header";
     if (t === "custom_header") {
@@ -2340,11 +2501,17 @@
 
   function serializeAuthConfig() {
     const a = state.auth || createDefaultAuthConfig();
-    if (!a.enabled && !(a.url || "").trim()) {
+    const srcType = a.source?.type || "http_endpoint";
+    if (
+      !a.enabled &&
+      srcType === "http_endpoint" &&
+      !(a.url || "").trim()
+    ) {
       return null;
     }
     return {
       enabled: Boolean(a.enabled),
+      source: serializeAuthSource(a.source),
       method: a.method || "POST",
       url: (a.url || "").trim(),
       headers: (a.headers || [])
@@ -2549,12 +2716,16 @@
     }
     if (res.passed) {
       box.className = "notice-banner auth-test-result is-pass";
+      const statusPart =
+        res.status_code !== null && res.status_code !== undefined
+          ? `HTTP ${res.status_code} `
+          : "";
       const ttlPart =
         res.expires_in_secs !== null && res.expires_in_secs !== undefined
           ? ` | expires_in: ${res.expires_in_secs}s`
           : "";
       const preview = res.token_preview_redacted || `[REDACTED (len=${res.token_length ?? 0})]`;
-      box.textContent = `PASS HTTP ${res.status_code ?? 200} (${Number(res.latency_ms || 0).toFixed(1)} ms) | ${preview}${ttlPart} | ${res.injection_summary || "Bearer"}`;
+      box.textContent = `PASS ${statusPart}(${Number(res.latency_ms || 0).toFixed(1)} ms) | ${preview}${ttlPart} | ${res.injection_summary || "Bearer"}`;
     } else {
       box.className = "notice-banner notice-error auth-test-result";
       const statusPart = res.status_code ? `HTTP ${res.status_code}: ` : "";
@@ -2564,12 +2735,16 @@
 
   function syncAuthPanel(prefix, skipSourceInput = false) {
     const a = state.auth || createDefaultAuthConfig();
+    const srcType = a.source?.type || "http_endpoint";
     const get = (suffix) => document.getElementById(`${prefix}-${suffix}`);
     const summaryPill = get("summary-pill");
     if (summaryPill) {
       summaryPill.className = "badge";
       if (a.enabled) {
-        summaryPill.textContent = a.scope === "per_vu" ? "Per-VU" : "Shared";
+        if (srcType === "static_token") summaryPill.textContent = "Static";
+        else if (srcType === "file") summaryPill.textContent = "File";
+        else if (srcType === "env_var") summaryPill.textContent = "Env Var";
+        else summaryPill.textContent = a.scope === "per_vu" ? "Per-VU" : "Shared";
         summaryPill.classList.add("badge-running");
       } else {
         summaryPill.textContent = "Off";
@@ -2579,6 +2754,45 @@
 
     const enabledEl = get("enabled");
     if (enabledEl && !skipSourceInput) enabledEl.checked = Boolean(a.enabled);
+    const sourceTypeEl = get("source-type");
+    if (sourceTypeEl && !skipSourceInput) sourceTypeEl.value = srcType;
+
+    const httpWrap = get("source-http-wrap");
+    const staticWrap = get("source-static-wrap");
+    const fileSrcWrap = get("source-file-wrap");
+    const envWrap = get("source-env-wrap");
+    if (httpWrap) httpWrap.hidden = srcType !== "http_endpoint";
+    if (staticWrap) staticWrap.hidden = srcType !== "static_token";
+    if (fileSrcWrap) fileSrcWrap.hidden = srcType !== "file";
+    if (envWrap) envWrap.hidden = srcType !== "env_var";
+
+    const staticValEl = get("static-value");
+    const staticRevealBtn = get("static-reveal-btn");
+    if (staticValEl) {
+      if (!skipSourceInput) staticValEl.value = a.source?.value || "";
+      const isTpl = isTemplateOnlyValue(a.source?.value || "");
+      staticValEl.type = isTpl || a._staticRevealed ? "text" : "password";
+      if (staticRevealBtn) {
+        staticRevealBtn.hidden = isTpl;
+        staticRevealBtn.textContent = a._staticRevealed ? "Hide" : "Show";
+      }
+    }
+
+    const filePathEl = get("file-path");
+    if (filePathEl && !skipSourceInput) filePathEl.value = a.source?.path || "";
+    const fileFmtEl = get("file-format");
+    if (fileFmtEl && !skipSourceInput) fileFmtEl.value = a.source?.format || "raw";
+    const fileJsonWrap = get("file-json-path-wrap");
+    if (fileJsonWrap) fileJsonWrap.hidden = (a.source?.format || "raw") !== "json";
+    const fileJsonPathEl = get("file-json-path");
+    if (fileJsonPathEl && !skipSourceInput) {
+      fileJsonPathEl.value = a.source?.token_source?.path || "$.access_token";
+    }
+
+    const envNameEl = get("env-name");
+    if (envNameEl && !skipSourceInput) envNameEl.value = a.source?.name || "";
+
+    syncAuthConflictBanners();
     const scopeEl = get("scope");
     if (scopeEl && !skipSourceInput) scopeEl.value = a.scope || "run_shared";
     const methodEl = get("method");
@@ -2687,10 +2901,35 @@
 
   async function runAuthTest() {
     if (state.authTestBusy) return;
-    if (!(state.auth?.url || "").trim()) {
+    const srcType = state.auth?.source?.type || "http_endpoint";
+    if (srcType === "http_endpoint" && !(state.auth?.url || "").trim()) {
       state.authTestResult = {
         passed: false,
         error: "Enter a Token Endpoint URL before testing.",
+      };
+      syncAuthPanels();
+      return;
+    }
+    if (srcType === "static_token" && !(state.auth?.source?.value || "").trim()) {
+      state.authTestResult = {
+        passed: false,
+        error: "Enter a static token or {{var}} template before testing.",
+      };
+      syncAuthPanels();
+      return;
+    }
+    if (srcType === "file" && !(state.auth?.source?.path || "").trim()) {
+      state.authTestResult = {
+        passed: false,
+        error: "Enter a token file path before testing.",
+      };
+      syncAuthPanels();
+      return;
+    }
+    if (srcType === "env_var" && !(state.auth?.source?.name || "").trim()) {
+      state.authTestResult = {
+        passed: false,
+        error: "Enter an environment variable name before testing.",
       };
       syncAuthPanels();
       return;
@@ -2748,6 +2987,58 @@
     get("enabled")?.addEventListener("change", (e) => {
       state.auth.enabled = e.target.checked;
       notifyChanged(true);
+    });
+    get("source-type")?.addEventListener("change", (e) => {
+      if (!state.auth.source) state.auth.source = createDefaultAuthConfig().source;
+      state.auth.source.type = e.target.value;
+      state.authTestResult = null;
+      notifyChanged(true);
+    });
+    get("static-value")?.addEventListener("input", (e) => {
+      if (!state.auth.source) state.auth.source = createDefaultAuthConfig().source;
+      state.auth.source.value = e.target.value;
+      const isTpl = isTemplateOnlyValue(e.target.value);
+      e.target.type = isTpl || state.auth._staticRevealed ? "text" : "password";
+      const revBtn = get("static-reveal-btn");
+      if (revBtn) revBtn.hidden = isTpl;
+      notifyChanged(false);
+    });
+    get("static-reveal-btn")?.addEventListener("click", () => {
+      state.auth._staticRevealed = !state.auth._staticRevealed;
+      notifyChanged(true);
+    });
+    get("file-path")?.addEventListener("input", (e) => {
+      if (!state.auth.source) state.auth.source = createDefaultAuthConfig().source;
+      state.auth.source.path = e.target.value;
+      notifyChanged(false);
+    });
+    get("choose-token-file-btn")?.addEventListener("click", async () => {
+      try {
+        const resp = await apiFetch("/api/dialog/open-body-file", { method: "POST" });
+        const data = await resp.json();
+        if (resp.ok && !data.cancelled && data.path) {
+          if (!state.auth.source) state.auth.source = createDefaultAuthConfig().source;
+          state.auth.source.path = data.path;
+          notifyChanged(true);
+        }
+      } catch (err) {
+        showBanner(`Unable to open file picker: ${err.message}`, true);
+      }
+    });
+    get("file-format")?.addEventListener("change", (e) => {
+      if (!state.auth.source) state.auth.source = createDefaultAuthConfig().source;
+      state.auth.source.format = e.target.value === "json" ? "json" : "raw";
+      notifyChanged(true);
+    });
+    get("file-json-path")?.addEventListener("input", (e) => {
+      if (!state.auth.source) state.auth.source = createDefaultAuthConfig().source;
+      state.auth.source.token_source = { type: "json_path", path: e.target.value };
+      notifyChanged(false);
+    });
+    get("env-name")?.addEventListener("input", (e) => {
+      if (!state.auth.source) state.auth.source = createDefaultAuthConfig().source;
+      state.auth.source.name = e.target.value;
+      notifyChanged(false);
     });
     get("scope")?.addEventListener("change", (e) => {
       state.auth.scope = e.target.value === "per_vu" ? "per_vu" : "run_shared";
@@ -6955,6 +7246,7 @@
       nameIn.addEventListener("input", () => {
         entry.name = nameIn.value;
         syncSensitive();
+        syncAuthConflictBanners();
         markFormDirty(true);
         renderInheritedHeaders();
       });
@@ -6974,6 +7266,7 @@
         renderStudioDefaultHeaders();
         renderInheritedHeaders();
         renderPipelineCards();
+        syncAuthConflictBanners();
       });
 
       syncSensitive();
@@ -7103,6 +7396,7 @@
       nameIn.addEventListener("input", () => {
         entry.name = nameIn.value;
         syncSensitive();
+        syncAuthConflictBanners();
         markFormDirty(true);
         renderInheritedHeaders();
       });
@@ -7122,6 +7416,7 @@
         renderStepHeaders(step);
         renderInheritedHeaders();
         renderPipelineCards();
+        syncAuthConflictBanners();
       });
 
       syncSensitive();
@@ -7669,7 +7964,19 @@
         for (const warn of rev.warnings || []) {
           const box = document.createElement("div");
           box.className = "notice-banner";
-          box.textContent = warn;
+          if (String(warn).includes("Redundant Authorization header")) {
+            box.classList.add("review-alert-with-action");
+            const span = document.createElement("span");
+            span.textContent = warn;
+            const fixBtn = document.createElement("button");
+            fixBtn.type = "button";
+            fixBtn.className = "btn btn-secondary btn-sm";
+            fixBtn.textContent = "Remove redundant Authorization header";
+            fixBtn.addEventListener("click", removeRedundantAuthorizationHeaders);
+            box.append(span, fixBtn);
+          } else {
+            box.textContent = warn;
+          }
           els.studioReviewAlerts.appendChild(box);
         }
       }
@@ -8249,6 +8556,112 @@
       });
     }
 
+    function promoteStepToAuthProvider(step) {
+      if (!step) return;
+      const list = findStepContainer(step.id);
+      if (!list) return;
+      const idx = list.findIndex((s) => s.id === step.id);
+      if (idx < 0) return;
+
+      const extractors = Array.isArray(step.extractors) ? step.extractors : [];
+      const compatible = extractors.filter((ex) => {
+        const t = ex?.source?.type;
+        return t === "json_path" || t === "header" || t === "cookie" || t === "regex";
+      });
+      const tokenEx =
+        compatible.find((ex) => /(token|jwt|auth|access)/i.test(ex.name || "")) ||
+        compatible[0] ||
+        null;
+
+      const rawHeaders = Array.isArray(step.headers) ? step.headers : [];
+      const isFormEncoded = rawHeaders.some(
+        (h) =>
+          h.enabled !== false &&
+          String(h.name || "").trim().toLowerCase() === "content-type" &&
+          String(h.value || "").toLowerCase().includes("x-www-form-urlencoded")
+      );
+
+      let bodyMode = "none";
+      let body = "";
+      let bodyFile = "";
+      let formFields = [];
+      if (step.body_mode === "file" && step.body_file) {
+        bodyMode = "file";
+        bodyFile = step.body_file;
+      } else if (step.body_mode === "raw" && (step.body || "").trim()) {
+        if (isFormEncoded && String(step.body).includes("=")) {
+          bodyMode = "form_urlencoded";
+          formFields = String(step.body)
+            .split("&")
+            .filter(Boolean)
+            .map((pair) => {
+              const eqIdx = pair.indexOf("=");
+              const k = eqIdx >= 0 ? decodeURIComponent(pair.slice(0, eqIdx).replace(/\+/g, " ")) : pair;
+              const v = eqIdx >= 0 ? decodeURIComponent(pair.slice(eqIdx + 1).replace(/\+/g, " ")) : "";
+              return {
+                key: k,
+                value: v,
+                sensitive: isSensitiveAuthFieldKey(k),
+                enabled: true,
+                _revealed: false,
+              };
+            });
+        } else {
+          bodyMode = "raw_json";
+          body = step.body;
+        }
+      }
+
+      const nextAuth = createDefaultAuthConfig();
+      nextAuth.enabled = true;
+      nextAuth.source.type = "http_endpoint";
+      nextAuth.method = step.method || "POST";
+      nextAuth.url = step.url || "";
+      nextAuth.headers = rawHeaders.map((h) => ({
+        name: h.name || "",
+        value: h.value || "",
+        enabled: h.enabled !== false,
+        _revealed: false,
+      }));
+      nextAuth.body_mode = bodyMode;
+      nextAuth.body = body;
+      nextAuth.body_file = bodyFile;
+      nextAuth.form_fields = formFields;
+      nextAuth.timeout = step.timeout || "";
+      nextAuth.token_source = tokenEx
+        ? normalizeExtractorSource(tokenEx.source)
+        : { type: "json_path", path: "$.access_token" };
+      nextAuth.variable_name = tokenEx?.name?.trim() || "access_token";
+      state.auth = nextAuth;
+      state.authTestResult = null;
+
+      list.splice(idx, 1);
+      const remaining = getAllStepsOrdered();
+      state.selectedStepId = remaining[0]?.id || null;
+
+      removeRedundantAuthorizationHeaders();
+      if (state.studioTopbarCollapsed) {
+        setStudioTopbarCollapsed(false, { persist: false, announce: false, immediate: true });
+      }
+      if (els.studioAuthDetails) els.studioAuthDetails.open = true;
+      if (els.cfgAuthDetails) els.cfgAuthDetails.open = true;
+
+      markFormDirty(true);
+      syncAuthPanels();
+      renderStudioAll();
+      renderSingleSetupSteps();
+      renderSidebarSequenceSummary();
+      runSequenceValidation(false);
+      showBanner(`Promoted '${step.name || step.url}' to Auth Provider.`);
+    }
+
+    if (els.stepPromoteAuthBtn) {
+      els.stepPromoteAuthBtn.addEventListener("click", () => {
+        const step = getSelectedStep();
+        if (step) promoteStepToAuthProvider(step);
+      });
+    }
+
     // Step Editor field bindings
     if (els.stepNameInput) {
       els.stepNameInput.addEventListener("input", () => {
@@ -8300,6 +8713,7 @@
         step.use_auth = els.stepUseAuthCheckbox.checked;
         markFormDirty(true);
         renderPipelineCards();
+        syncAuthConflictBanners();
       });
     }
     if (els.stepEnabledCheckbox) {
@@ -8854,15 +9268,24 @@
       els.openapiPreviewBox.appendChild(paramsLine);
     }
 
-    if (!op.auth_disabled && op.auth_schemes && op.auth_schemes.length > 0) {
-      const authLine = document.createElement("div");
-      authLine.className = "panel-subtitle";
-      authLine.textContent = `Security: ${op.auth_schemes.join(", ")} (sensitive variable seeded)`;
-      els.openapiPreviewBox.appendChild(authLine);
-    } else if (op.auth_disabled) {
+    if (op.auth_disabled) {
       const authLine = document.createElement("div");
       authLine.className = "panel-subtitle";
       authLine.textContent = "Security: public endpoint (auth disabled)";
+      els.openapiPreviewBox.appendChild(authLine);
+    } else if (op.auth_schemes && op.auth_schemes.length > 0) {
+      const authLine = document.createElement("div");
+      authLine.className = "panel-subtitle";
+      const strat = state.openapi.authStrategy || "auto";
+      if (strat === "none") {
+        authLine.textContent = `Security: ${op.auth_schemes.join(", ")} (ignored — auth strategy: none)`;
+      } else if (strat === "dynamic_endpoint") {
+        authLine.textContent = `Security: ${op.auth_schemes.join(", ")} (Auth Provider: HTTP Endpoint)`;
+      } else if (strat === "static_token") {
+        authLine.textContent = `Security: ${op.auth_schemes.join(", ")} (Auth Provider: Static Token)`;
+      } else {
+        authLine.textContent = `Security: ${op.auth_schemes.join(", ")} (auto-mapped to Auth Provider)`;
+      }
       els.openapiPreviewBox.appendChild(authLine);
     }
 
@@ -8902,6 +9325,46 @@
     }
   }
 
+  function renderOpenApiAuthControls() {
+    const strat = state.openapi.authStrategy || "auto";
+    if (els.openapiAuthStrategy) els.openapiAuthStrategy.value = strat;
+    if (els.openapiAuthTokenUrlWrap) {
+      els.openapiAuthTokenUrlWrap.hidden = strat !== "dynamic_endpoint";
+    }
+    if (els.openapiAuthTokenUrl) {
+      els.openapiAuthTokenUrl.value = state.openapi.authTokenUrl || "";
+    }
+    if (els.openapiAuthCandidatesWrap) {
+      const candidates = state.openapi.catalog?.auth_candidates || [];
+      els.openapiAuthCandidatesWrap.replaceChildren();
+      if (candidates.length === 0) {
+        els.openapiAuthCandidatesWrap.hidden = true;
+      } else {
+        els.openapiAuthCandidatesWrap.hidden = false;
+        const lbl = document.createElement("span");
+        lbl.textContent = "Detected login endpoint(s):";
+        els.openapiAuthCandidatesWrap.appendChild(lbl);
+        for (const cand of candidates) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "btn btn-secondary btn-sm";
+          if (state.openapi.authOperation === cand.operation_key) {
+            btn.classList.add("is-active");
+          }
+          btn.textContent = `Use ${cand.method} ${cand.path} as Dynamic Auth`;
+          btn.addEventListener("click", () => {
+            state.openapi.authOperation = cand.operation_key;
+            state.openapi.authStrategy = "dynamic_endpoint";
+            state.openapi.authTokenUrl = cand.path;
+            renderOpenApiAuthControls();
+            renderOpenApiPreview();
+          });
+          els.openapiAuthCandidatesWrap.appendChild(btn);
+        }
+      }
+    }
+  }
+
   function applyInspectedOpenApiCatalog(catalog, sourceName, sourcePath = null, sourceContent = null, sourceFilename = null) {
     state.openapi.catalog = catalog;
     state.openapi.sourceName = sourceName;
@@ -8916,6 +9379,10 @@
     state.openapi.serverIdx = 0;
     state.openapi.serverVars = {};
     state.openapi.baseUrlOverride = catalog.servers?.[0]?.resolved_url || DEFAULT_LOCAL_SERVER_URL;
+    const oauthUrl = (catalog.security_schemes || []).find((s) => s.oauth_token_url)?.oauth_token_url || "";
+    state.openapi.authStrategy = "auto";
+    state.openapi.authTokenUrl = oauthUrl;
+    state.openapi.authOperation = null;
 
     if (els.openapiOpSearch) els.openapiOpSearch.value = "";
     if (els.openapiMethodFilter) els.openapiMethodFilter.value = "all";
@@ -8934,7 +9401,7 @@
       const schemes = catalog.security_schemes || [];
       els.openapiSpecAuthSummary.textContent =
         schemes.length > 0
-          ? `Auth schemes: ${schemes.map((s) => `${s.key} (${s.kind})`).join(", ")}`
+          ? `Auth schemes: ${schemes.map((s) => `${s.key} (${s.kind}${s.oauth_token_url ? `, tokenUrl: ${s.oauth_token_url}` : ""})`).join(", ")}`
           : "No security schemes declared";
     }
     if (els.openapiOpsCountMeta) {
@@ -8977,6 +9444,7 @@
     if (els.openapiTogglePasteBtn) els.openapiTogglePasteBtn.setAttribute("aria-expanded", "false");
 
     renderOpenApiServerControls();
+    renderOpenApiAuthControls();
     renderOpenApiOperationList();
     renderOpenApiSelectedList();
     renderOpenApiPreview();
@@ -9076,6 +9544,10 @@
     return {
       ...currentCfg,
       mode: "sequence",
+      auth:
+        !currentCfg.auth?.enabled && generatedCfg.auth?.enabled
+          ? generatedCfg.auth
+          : currentCfg.auth,
       scenario: {
         ...existingSc,
         name: existingSc.name || genSc.name || null,
@@ -9094,6 +9566,18 @@
     if (els.openapiErrorBanner) els.openapiErrorBanner.hidden = true;
 
     const targetMode = modeAction === "single" ? "single" : "sequence";
+    const strat = state.openapi.authStrategy || "auto";
+    let authStrategyPayload = { type: "auto" };
+    if (strat === "dynamic_endpoint") {
+      authStrategyPayload = {
+        type: "dynamic_endpoint",
+        token_url: state.openapi.authTokenUrl.trim() || null,
+      };
+    } else if (strat === "static_token") {
+      authStrategyPayload = { type: "static_token" };
+    } else if (strat === "none") {
+      authStrategyPayload = { type: "none" };
+    }
     const reqBody = {
       path: state.openapi.sourcePath,
       content: state.openapi.sourceContent,
@@ -9105,6 +9589,8 @@
         server_url: state.openapi.baseUrlOverride.trim() || null,
         include_optional_params: state.openapi.includeOptional,
         generate_example_bodies: state.openapi.generateBodies,
+        auth_strategy: authStrategyPayload,
+        auth_operation: state.openapi.authOperation || null,
       },
     };
 
@@ -9287,6 +9773,25 @@
     if (els.openapiGenerateBodies) {
       els.openapiGenerateBodies.addEventListener("change", () => {
         state.openapi.generateBodies = els.openapiGenerateBodies.checked;
+        renderOpenApiPreview();
+      });
+    }
+
+    if (els.openapiAuthStrategy) {
+      els.openapiAuthStrategy.addEventListener("change", () => {
+        state.openapi.authStrategy = els.openapiAuthStrategy.value;
+        if (state.openapi.authStrategy !== "dynamic_endpoint") {
+          state.openapi.authOperation = null;
+        }
+        renderOpenApiAuthControls();
+        renderOpenApiPreview();
+      });
+    }
+
+    if (els.openapiAuthTokenUrl) {
+      els.openapiAuthTokenUrl.addEventListener("input", () => {
+        state.openapi.authTokenUrl = els.openapiAuthTokenUrl.value;
+        state.openapi.authOperation = null;
         renderOpenApiPreview();
       });
     }

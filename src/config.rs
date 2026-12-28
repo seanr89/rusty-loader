@@ -13,16 +13,18 @@ use thiserror::Error;
 
 use crate::auth::{
     compile_auth_config, redact_auth_config, AcquiredToken, AuthBodyMode, AuthConfigInput,
-    AuthFormField, AuthMetaSummary, AuthScope, CompiledAuthConfig, TokenExpiryPolicy,
-    TokenInjection,
+    AuthFormField, AuthMetaSummary, AuthScope, AuthSource, CompiledAuthConfig, StaticFileFormat,
+    TokenExpiryPolicy, TokenInjection,
 };
-use crate::cli::{parse_duration, parse_header, parse_timeout, Cli, CliAuthScope, HttpMethod};
+use crate::cli::{
+    parse_duration, parse_header, parse_timeout, Cli, CliAuthFileFormat, CliAuthScope, HttpMethod,
+};
 use crate::os::OsLimits;
 use crate::scenario::config::{
     is_sensitive_var_name, redact_step_input, sanitize_url_string_preserving_templates,
     ApiStepInput, CompiledBody, CompiledHeader, CompiledStep,
 };
-use crate::scenario::template::{parse_template, BuiltInVars, TemplateString};
+use crate::scenario::template::{is_template_only_value, parse_template, BuiltInVars, TemplateString};
 use crate::scenario::validate::{
     compile_scenario_with_context, compile_single_setup, validate_scenario_with_context,
     validate_single_with_auth_and_setup, CompiledSetup,
@@ -517,7 +519,10 @@ pub fn redact_config_input(input: &BenchmarkConfigInput) -> BenchmarkConfigInput
     let mut redacted = input.clone();
     redacted.url = sanitize_url_string_preserving_templates(&input.url);
     for header in &mut redacted.headers {
-        if is_sensitive_header(&header.name) && !header.value.is_empty() {
+        if is_sensitive_header(&header.name)
+            && !header.value.is_empty()
+            && !is_template_only_value(&header.value)
+        {
             header.value = REDACTED_VALUE.to_string();
         }
     }
@@ -1140,13 +1145,107 @@ impl BenchmarkConfig {
 
 /// Parses optional `--auth-*` CLI flags into an [`AuthConfigInput`].
 pub fn auth_input_from_cli(cli: &Cli) -> Result<Option<AuthConfigInput>, ConfigError> {
-    let Some(ref raw_url) = cli.auth_url else {
-        return Ok(None);
-    };
-    let trimmed_url = raw_url.trim();
-    if trimmed_url.is_empty() {
+    let url_opt = cli
+        .auth_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let token_opt = cli
+        .auth_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let file_opt = cli
+        .auth_file
+        .as_ref()
+        .filter(|p| !p.to_string_lossy().trim().is_empty());
+    let env_opt = cli
+        .auth_env
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let selected_count = usize::from(url_opt.is_some())
+        + usize::from(token_opt.is_some())
+        + usize::from(file_opt.is_some())
+        + usize::from(env_opt.is_some());
+
+    if selected_count == 0 {
         return Ok(None);
     }
+    if selected_count > 1 {
+        return Err(ConfigError::InvalidScenario(
+            "specify only one auth source flag among --auth-url, --auth-token, --auth-file, and --auth-env".to_string(),
+        ));
+    }
+
+    let injection = if let Some(ref hdr_name) = cli.auth_header_name {
+        TokenInjection::CustomHeader {
+            header_name: hdr_name.clone(),
+            prefix: cli.auth_prefix.clone().unwrap_or_default(),
+        }
+    } else if let Some(ref prefix) = cli.auth_prefix {
+        TokenInjection::CustomHeader {
+            header_name: "Authorization".to_string(),
+            prefix: prefix.clone(),
+        }
+    } else {
+        TokenInjection::BearerHeader
+    };
+
+    let scope = match cli.auth_scope {
+        CliAuthScope::Shared => AuthScope::RunShared,
+        CliAuthScope::PerVu => AuthScope::PerVu,
+    };
+
+    if let Some(static_tok) = token_opt {
+        return Ok(Some(AuthConfigInput {
+            enabled: true,
+            source: AuthSource::StaticToken {
+                value: static_tok.to_string(),
+            },
+            variable_name: "access_token".to_string(),
+            injection,
+            scope,
+            ..Default::default()
+        }));
+    }
+
+    if let Some(file_path) = file_opt {
+        let format = match cli.auth_file_format {
+            CliAuthFileFormat::Raw => StaticFileFormat::Raw,
+            CliAuthFileFormat::Json => StaticFileFormat::Json,
+        };
+        return Ok(Some(AuthConfigInput {
+            enabled: true,
+            source: AuthSource::File {
+                path: file_path.clone(),
+                format,
+                token_source: ExtractorSource::JsonPath {
+                    path: cli.auth_json_path.clone(),
+                },
+            },
+            variable_name: "access_token".to_string(),
+            injection,
+            scope,
+            ..Default::default()
+        }));
+    }
+
+    if let Some(env_name) = env_opt {
+        return Ok(Some(AuthConfigInput {
+            enabled: true,
+            source: AuthSource::EnvVar {
+                name: env_name.to_string(),
+            },
+            variable_name: "access_token".to_string(),
+            injection,
+            scope,
+            ..Default::default()
+        }));
+    }
+
+    let trimmed_url = url_opt.unwrap_or_default();
 
     let mut headers = Vec::with_capacity(cli.auth_header.len());
     for raw_hdr in &cli.auth_header {
@@ -1199,27 +1298,9 @@ pub fn auth_input_from_cli(cli: &Cli) -> Result<Option<AuthConfigInput>, ConfigE
         (AuthBodyMode::None, Vec::new(), None, None)
     };
 
-    let injection = if let Some(ref hdr_name) = cli.auth_header_name {
-        TokenInjection::CustomHeader {
-            header_name: hdr_name.clone(),
-            prefix: cli.auth_prefix.clone().unwrap_or_default(),
-        }
-    } else if let Some(ref prefix) = cli.auth_prefix {
-        TokenInjection::CustomHeader {
-            header_name: "Authorization".to_string(),
-            prefix: prefix.clone(),
-        }
-    } else {
-        TokenInjection::BearerHeader
-    };
-
-    let scope = match cli.auth_scope {
-        CliAuthScope::Shared => AuthScope::RunShared,
-        CliAuthScope::PerVu => AuthScope::PerVu,
-    };
-
     Ok(Some(AuthConfigInput {
         enabled: true,
+        source: AuthSource::HttpEndpoint,
         method: cli.auth_method,
         url: trimmed_url.to_string(),
         headers,

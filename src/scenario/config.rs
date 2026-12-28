@@ -19,7 +19,7 @@ use crate::scenario::extract::{
     CompiledRegexExtractor, JsonListPathExpr, JsonPathExpr, ListSelectionMode, RegexExtractTarget,
     SharedListPool,
 };
-use crate::scenario::template::{BuiltInVars, TemplateString};
+use crate::scenario::template::{is_template_only_value, BuiltInVars, TemplateString};
 
 const REDACTED_VALUE: &str = "[REDACTED]";
 
@@ -985,7 +985,10 @@ pub fn sanitize_url_string_preserving_templates(raw: &str) -> String {
 pub fn redact_step_input(step: &mut ApiStepInput) {
     step.url = sanitize_url_string_preserving_templates(&step.url);
     for header in &mut step.headers {
-        if is_sensitive_header(&header.name) && !header.value.is_empty() {
+        if is_sensitive_header(&header.name)
+            && !header.value.is_empty()
+            && !is_template_only_value(&header.value)
+        {
             header.value = REDACTED_VALUE.to_string();
         }
     }
@@ -1000,13 +1003,19 @@ pub fn redact_scenario_input(scenario: &ScenarioConfigInput) -> ScenarioConfigIn
         .map(sanitize_url_string_preserving_templates);
 
     for header in &mut out.default_headers {
-        if is_sensitive_header(&header.name) && !header.value.is_empty() {
+        if is_sensitive_header(&header.name)
+            && !header.value.is_empty()
+            && !is_template_only_value(&header.value)
+        {
             header.value = REDACTED_VALUE.to_string();
         }
     }
 
     for var in &mut out.initial_variables {
-        if (var.sensitive || is_sensitive_var_name(&var.name)) && !var.value.is_empty() {
+        if (var.sensitive || is_sensitive_var_name(&var.name))
+            && !var.value.is_empty()
+            && !is_template_only_value(&var.value)
+        {
             var.value = REDACTED_VALUE.to_string();
         }
     }

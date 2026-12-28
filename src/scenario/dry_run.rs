@@ -196,7 +196,7 @@ async fn execute_phased_dry_run(
             order_number,
             step_id: "auth".to_string(),
             step_name: "Acquire Access Token".to_string(),
-            method: auth_cfg.method.as_str().to_string(),
+            method: auth_cfg.method_label(),
             resolved_url: outcome.resolved_url,
             request_headers: outcome.request_headers,
             status_code: outcome.status_code,
