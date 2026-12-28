@@ -52,6 +52,14 @@ pub struct Cli {
     #[arg(long = "openapi-mode", default_value = "auto", ignore_case = true)]
     pub openapi_mode: CliOpenApiMode,
 
+    /// Authentication strategy applied when importing an OpenAPI specification (auto, dynamic, static, or none)
+    #[arg(long = "openapi-auth-strategy", default_value = "auto", ignore_case = true)]
+    pub openapi_auth_strategy: CliOpenApiAuthStrategy,
+
+    /// Optional override token endpoint URL when importing OpenAPI with dynamic auth strategy
+    #[arg(long = "openapi-auth-token-url")]
+    pub openapi_auth_token_url: Option<String>,
+
     /// Write the generated scenario JSON configuration to disk and exit without sending load traffic
     #[arg(long = "export-scenario")]
     pub export_scenario: Option<PathBuf>,
@@ -159,6 +167,22 @@ pub struct Cli {
     #[arg(long = "auth-url")]
     pub auth_url: Option<String>,
 
+    /// Static access token value or {{var}} template (alternative to --auth-url)
+    #[arg(long = "auth-token")]
+    pub auth_token: Option<String>,
+
+    /// Path to a local file containing the access token (raw text or JSON, alternative to --auth-url)
+    #[arg(long = "auth-file")]
+    pub auth_file: Option<PathBuf>,
+
+    /// Format of --auth-file contents (raw or json)
+    #[arg(long = "auth-file-format", default_value = "raw", ignore_case = true)]
+    pub auth_file_format: CliAuthFileFormat,
+
+    /// Name of an environment variable holding the access token (alternative to --auth-url)
+    #[arg(long = "auth-env")]
+    pub auth_env: Option<String>,
+
     /// HTTP method for token acquisition requests
     #[arg(long = "auth-method", default_value = "POST", ignore_case = true)]
     pub auth_method: HttpMethod,
@@ -203,6 +227,26 @@ pub enum CliAuthScope {
     #[default]
     Shared,
     PerVu,
+}
+
+/// File format selected via `--auth-file-format`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
+#[clap(rename_all = "kebab-case")]
+pub enum CliAuthFileFormat {
+    #[default]
+    Raw,
+    Json,
+}
+
+/// Auth strategy selected via `--openapi-auth-strategy`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
+#[clap(rename_all = "kebab-case")]
+pub enum CliOpenApiAuthStrategy {
+    #[default]
+    Auto,
+    Dynamic,
+    Static,
+    None,
 }
 
 /// Target mode selected via `--openapi-mode`.

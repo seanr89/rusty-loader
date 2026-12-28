@@ -12,7 +12,7 @@ use reqwest::header::HeaderName;
 use reqwest::{Method, Url};
 use serde::{Deserialize, Serialize};
 
-use crate::auth::{compile_auth_config, validate_auth_config, AuthConfigInput};
+use crate::auth::{compile_auth_config, validate_auth_config, AuthConfigInput, AuthSource, TokenInjection};
 use crate::cli::{parse_duration, parse_timeout, HttpMethod};
 use crate::config::{
     validate_header_entry, validate_target_url, BodyMode, ConfigError, HeaderEntry,
@@ -463,13 +463,42 @@ fn validate_ordered_pipeline(
             if !v_name.is_empty() && is_valid_var_name(v_name) && !is_builtin_var(v_name) {
                 auth_var_name = Some(v_name.to_string());
             }
-            if let Ok(resolved) =
-                crate::auth::resolve_auth_url(&auth_cfg.url, normalized_base_url, single_target_url)
-            {
-                if let Ok(tpl) = parse_template(&resolved) {
-                    if let Ok(parsed) = Url::parse(&tpl.render_with_dummy()) {
-                        unique_origins.insert(origin_key(&parsed));
+            if let AuthSource::HttpEndpoint = auth_cfg.source {
+                if let Ok(resolved) = crate::auth::resolve_auth_url(
+                    &auth_cfg.url,
+                    normalized_base_url,
+                    single_target_url,
+                ) {
+                    if let Ok(tpl) = parse_template(&resolved) {
+                        if let Ok(parsed) = Url::parse(&tpl.render_with_dummy()) {
+                            unique_origins.insert(origin_key(&parsed));
+                        }
                     }
+                }
+            }
+            if let AuthSource::StaticToken { ref value } = auth_cfg.source {
+                if let Ok(tpl) = parse_template(value.trim()) {
+                    for var_name in tpl.referenced_vars() {
+                        if !is_builtin_var(var_name) && !available_vars.contains(var_name) {
+                            record_error(
+                                "auth.source.value".to_string(),
+                                format!(
+                                    "variable '{var_name}' referenced in static auth token is not defined in initial variables"
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+            if matches!(auth_cfg.injection, TokenInjection::BearerHeader) {
+                let has_default_auth = default_headers
+                    .iter()
+                    .any(|h| h.enabled && h.name.trim().eq_ignore_ascii_case("authorization"));
+                if has_default_auth {
+                    warnings.push(
+                        "Redundant Authorization header in scenario default headers conflicts with BearerHeader auth injection (the auth provider already attaches Authorization: Bearer <token> to steps with use_auth=true)."
+                            .to_string(),
+                    );
                 }
             }
         }
@@ -605,6 +634,28 @@ fn validate_ordered_pipeline(
         }
 
         // 2. Validate step headers + merged default header templates
+        if let Some(auth_cfg) = auth {
+            if auth_cfg.enabled
+                && matches!(auth_cfg.injection, TokenInjection::BearerHeader)
+                && step.use_auth
+                && step
+                    .headers
+                    .iter()
+                    .any(|h| h.enabled && h.name.trim().eq_ignore_ascii_case("authorization"))
+            {
+                if entry.is_single_target {
+                    warnings.push(
+                        "Redundant Authorization header in request headers conflicts with BearerHeader auth injection (the auth provider already attaches Authorization: Bearer <token>)."
+                            .to_string(),
+                    );
+                } else {
+                    warnings.push(format!(
+                        "Redundant Authorization header in step #{order_number} ('{}') conflicts with BearerHeader auth injection (the auth provider already attaches Authorization: Bearer <token> to steps with use_auth=true).",
+                        step.name
+                    ));
+                }
+            }
+        }
         for (h_idx, hdr) in step.headers.iter().enumerate() {
             if !hdr.enabled {
                 continue;
@@ -1042,8 +1093,10 @@ pub fn compile_scenario_with_context(
             None,
             default_timeout,
         ) {
-            if let Ok(parsed) = Url::parse(&compiled_auth.url_template.render_with_dummy()) {
-                unique_origins.insert(origin_key(&parsed));
+            if let Some(url_tpl) = compiled_auth.http_url_template() {
+                if let Ok(parsed) = Url::parse(&url_tpl.render_with_dummy()) {
+                    unique_origins.insert(origin_key(&parsed));
+                }
             }
             sensitive_var_names.insert(compiled_auth.variable_name.clone());
         }

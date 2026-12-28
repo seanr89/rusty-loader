@@ -7,7 +7,7 @@ use clap::parser::ValueSource;
 use clap::{ArgMatches, CommandFactory, FromArgMatches};
 use rusty_loader::auth::redact_auth_config;
 use rusty_loader::changelog::full_changelog;
-use rusty_loader::cli::{parse_header, Cli, CliOpenApiMode};
+use rusty_loader::cli::{parse_header, Cli, CliOpenApiAuthStrategy, CliOpenApiMode};
 #[cfg(feature = "gui")]
 use rusty_loader::config::redact_config_input;
 use rusty_loader::config::{
@@ -24,7 +24,7 @@ use rusty_loader::gui::{
 use rusty_loader::metrics::snapshot::{current_timestamp_ms, TelemetryPhase};
 use rusty_loader::metrics::snapshot::{TelemetryHub, TelemetrySnapshot};
 use rusty_loader::openapi::{
-    generate_config_from_file, OpenApiGenerateOptions, OpenApiTargetMode,
+    generate_config_from_file, OpenApiAuthStrategy, OpenApiGenerateOptions, OpenApiTargetMode,
 };
 use rusty_loader::os::{check_and_warn_os_limits, OsLimits};
 #[cfg(feature = "gui")]
@@ -179,6 +179,15 @@ fn load_openapi_with_cli_overrides(
         (CliOpenApiMode::Sequence, _) => OpenApiTargetMode::Sequence,
     };
 
+    let auth_strategy = match cli.openapi_auth_strategy {
+        CliOpenApiAuthStrategy::Auto => OpenApiAuthStrategy::Auto,
+        CliOpenApiAuthStrategy::Dynamic => OpenApiAuthStrategy::DynamicEndpoint {
+            token_url: cli.openapi_auth_token_url.clone(),
+        },
+        CliOpenApiAuthStrategy::Static => OpenApiAuthStrategy::StaticToken,
+        CliOpenApiAuthStrategy::None => OpenApiAuthStrategy::None,
+    };
+
     let opts = OpenApiGenerateOptions {
         target_mode,
         selected_operations: cli.openapi_ops.clone(),
@@ -186,6 +195,8 @@ fn load_openapi_with_cli_overrides(
         server_url: cli.openapi_server.clone(),
         include_optional_params: cli.openapi_include_optional,
         generate_example_bodies: true,
+        auth_strategy,
+        auth_operation: None,
     };
 
     let mut result = generate_config_from_file(openapi_path, &opts)?;

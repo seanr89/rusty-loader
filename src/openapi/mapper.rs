@@ -2,11 +2,13 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::auth::{AuthBodyMode, AuthConfigInput, AuthFormField, AuthSource, TokenInjection};
 use crate::cli::HttpMethod;
 use crate::config::{BenchmarkConfigInput, BodyMode, HeaderEntry};
 use crate::openapi::model::{
-    OpenApiError, OpenApiGenerateOptions, OpenApiGenerationResult, OpenApiParamLocation,
-    OpenApiSecurityKind, OpenApiSecuritySchemeSummary, OpenApiTargetMode, OpenApiWarning,
+    OpenApiAuthCandidate, OpenApiAuthStrategy, OpenApiError, OpenApiGenerateOptions,
+    OpenApiGenerationResult, OpenApiParamLocation, OpenApiSecurityKind,
+    OpenApiSecuritySchemeSummary, OpenApiTargetMode, OpenApiWarning,
 };
 use crate::openapi::parser::{slugify_identifier, ParsedOpenApiSpec, ParsedOperation, ParsedParameter};
 use crate::openapi::resolver::push_unique_warning;
@@ -51,11 +53,21 @@ pub fn generate_config_from_parsed(
         .map(|s| s.resolved_url.as_str());
     let base_url = resolve_base_url(options.server_url.as_deref(), default_server, &mut warnings);
 
+    let resolved_auth = resolve_auth_config(
+        &selected,
+        &spec.operations,
+        &spec.security_schemes,
+        &spec.catalog.auth_candidates,
+        options,
+        &mut warnings,
+    );
+
     let config = match effective_mode {
         RequestMode::Single => build_single_config(
             selected[0],
             &base_url,
             &spec.security_schemes,
+            resolved_auth,
             options,
             &mut warnings,
         ),
@@ -65,6 +77,7 @@ pub fn generate_config_from_parsed(
             &selected,
             &base_url,
             &spec.security_schemes,
+            resolved_auth,
             options,
             &mut warnings,
         ),
@@ -198,10 +211,367 @@ fn normalize_server_url(
     }
 }
 
+struct ResolvedOpenApiAuth {
+    auth: Option<AuthConfigInput>,
+    handled_scheme_keys: HashSet<String>,
+    suppress_all_auth_placeholders: bool,
+}
+
+fn map_scheme_to_injection(
+    scheme: &OpenApiSecuritySchemeSummary,
+) -> Option<(TokenInjection, String, String)> {
+    match scheme.kind {
+        OpenApiSecurityKind::Bearer
+        | OpenApiSecurityKind::OAuth2
+        | OpenApiSecurityKind::OpenIdConnect => Some((
+            TokenInjection::BearerHeader,
+            "REPLACE_WITH_BEARER_TOKEN".to_string(),
+            "access_token".to_string(),
+        )),
+        OpenApiSecurityKind::Basic => Some((
+            TokenInjection::CustomHeader {
+                header_name: "Authorization".to_string(),
+                prefix: "Basic ".to_string(),
+            },
+            "dXNlcjpwYXNz".to_string(),
+            "basic_auth".to_string(),
+        )),
+        OpenApiSecurityKind::ApiKey => {
+            let param_name = scheme
+                .parameter_name
+                .as_deref()
+                .unwrap_or("X-API-Key")
+                .to_string();
+            match scheme.location {
+                Some(OpenApiParamLocation::Header) => Some((
+                    TokenInjection::CustomHeader {
+                        header_name: param_name,
+                        prefix: String::new(),
+                    },
+                    "REPLACE_WITH_API_KEY".to_string(),
+                    "api_key".to_string(),
+                )),
+                Some(OpenApiParamLocation::Query) => Some((
+                    TokenInjection::QueryParam { param_name },
+                    "REPLACE_WITH_API_KEY".to_string(),
+                    "api_key".to_string(),
+                )),
+                _ => None,
+            }
+        }
+        OpenApiSecurityKind::Unsupported => None,
+    }
+}
+
+fn build_auth_from_operation(
+    op: &ParsedOperation,
+    injection: TokenInjection,
+    variable_name: String,
+    options: &OpenApiGenerateOptions,
+) -> AuthConfigInput {
+    let mut headers = Vec::new();
+    if options.generate_example_bodies {
+        if let Some(ref mt) = op.body_media_type {
+            headers.push(HeaderEntry {
+                name: "Content-Type".to_string(),
+                value: mt.clone(),
+                enabled: true,
+            });
+        }
+    }
+    for p in op
+        .parameters
+        .iter()
+        .filter(|p| p.location == OpenApiParamLocation::Header)
+    {
+        if p.name.eq_ignore_ascii_case("content-type")
+            && headers
+                .iter()
+                .any(|h| h.name.eq_ignore_ascii_case("content-type"))
+        {
+            continue;
+        }
+        if p.required || options.include_optional_params {
+            headers.push(HeaderEntry {
+                name: p.name.clone(),
+                value: p.example_value.clone(),
+                enabled: true,
+            });
+        }
+    }
+
+    let (body_mode, body) = match op.body_content {
+        Some(ref content) if !content.is_empty() && options.generate_example_bodies => {
+            (AuthBodyMode::RawJson, Some(content.clone()))
+        }
+        _ => (AuthBodyMode::None, None),
+    };
+
+    AuthConfigInput {
+        enabled: true,
+        source: AuthSource::HttpEndpoint,
+        method: op.summary.method,
+        url: op.summary.path.clone(),
+        headers,
+        body_mode,
+        body,
+        variable_name,
+        injection,
+        ..Default::default()
+    }
+}
+
+fn build_dynamic_auth(
+    primary_scheme: Option<&OpenApiSecuritySchemeSummary>,
+    all_operations: &[ParsedOperation],
+    auth_candidates: &[OpenApiAuthCandidate],
+    explicit_token_url: Option<&str>,
+    options: &OpenApiGenerateOptions,
+    warnings: &mut Vec<OpenApiWarning>,
+) -> AuthConfigInput {
+    let (injection, _placeholder, variable_name) = primary_scheme
+        .and_then(map_scheme_to_injection)
+        .unwrap_or((
+            TokenInjection::BearerHeader,
+            "REPLACE_WITH_BEARER_TOKEN".to_string(),
+            "access_token".to_string(),
+        ));
+
+    if let Some(auth_op_selector) = options
+        .auth_operation
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if let Some(op) = all_operations
+            .iter()
+            .find(|op| operation_matches_selector(op, auth_op_selector))
+        {
+            return build_auth_from_operation(op, injection, variable_name, options);
+        }
+        push_unique_warning(
+            warnings,
+            "auth_operation_not_found",
+            "auth",
+            format!("Requested auth_operation '{auth_op_selector}' did not match any OpenAPI operation"),
+        );
+    }
+
+    let resolved_url = explicit_token_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| primary_scheme.and_then(|s| s.oauth_token_url.clone()))
+        .or_else(|| auth_candidates.first().map(|c| c.path.clone()))
+        .unwrap_or_default();
+
+    if resolved_url.is_empty() {
+        push_unique_warning(
+            warnings,
+            "missing_auth_token_url",
+            "auth",
+            "Dynamic auth strategy selected, but no token URL was found in securitySchemes or candidate login endpoints; set auth.url before running".to_string(),
+        );
+    }
+
+    let is_oauth = primary_scheme.is_some_and(|s| s.kind == OpenApiSecurityKind::OAuth2);
+    let (body_mode, form_fields) = if is_oauth {
+        (
+            AuthBodyMode::FormUrlEncoded,
+            vec![
+                AuthFormField {
+                    key: "grant_type".to_string(),
+                    value: "client_credentials".to_string(),
+                    sensitive: false,
+                    enabled: true,
+                },
+                AuthFormField {
+                    key: "client_id".to_string(),
+                    value: "REPLACE_WITH_CLIENT_ID".to_string(),
+                    sensitive: false,
+                    enabled: true,
+                },
+                AuthFormField {
+                    key: "client_secret".to_string(),
+                    value: "REPLACE_WITH_CLIENT_SECRET".to_string(),
+                    sensitive: true,
+                    enabled: true,
+                },
+            ],
+        )
+    } else {
+        (AuthBodyMode::None, Vec::new())
+    };
+
+    AuthConfigInput {
+        enabled: true,
+        source: AuthSource::HttpEndpoint,
+        method: HttpMethod::Post,
+        url: resolved_url,
+        body_mode,
+        form_fields,
+        variable_name,
+        injection,
+        ..Default::default()
+    }
+}
+
+fn resolve_auth_config(
+    selected: &[&ParsedOperation],
+    all_operations: &[ParsedOperation],
+    security_schemes: &HashMap<String, OpenApiSecuritySchemeSummary>,
+    auth_candidates: &[OpenApiAuthCandidate],
+    options: &OpenApiGenerateOptions,
+    warnings: &mut Vec<OpenApiWarning>,
+) -> ResolvedOpenApiAuth {
+    let active_scheme_keys: Vec<String> = {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for op in selected {
+            if op.summary.auth_disabled {
+                continue;
+            }
+            for k in &op.summary.auth_schemes {
+                if seen.insert(k.clone()) {
+                    out.push(k.clone());
+                }
+            }
+        }
+        out
+    };
+
+    // Pick primary mappable scheme, preferring one with oauth_token_url.
+    let primary_scheme = active_scheme_keys
+        .iter()
+        .filter_map(|k| security_schemes.get(k))
+        .find(|s| s.oauth_token_url.is_some() && map_scheme_to_injection(s).is_some())
+        .or_else(|| {
+            active_scheme_keys
+                .iter()
+                .filter_map(|k| security_schemes.get(k))
+                .find(|s| map_scheme_to_injection(s).is_some())
+        });
+
+    let mut handled_scheme_keys = HashSet::new();
+    if let Some(scheme) = primary_scheme {
+        handled_scheme_keys.insert(scheme.key.clone());
+    }
+
+    match &options.auth_strategy {
+        OpenApiAuthStrategy::None => ResolvedOpenApiAuth {
+            auth: None,
+            handled_scheme_keys: HashSet::new(),
+            suppress_all_auth_placeholders: true,
+        },
+        OpenApiAuthStrategy::DynamicEndpoint { token_url } => ResolvedOpenApiAuth {
+            auth: Some(build_dynamic_auth(
+                primary_scheme,
+                all_operations,
+                auth_candidates,
+                token_url.as_deref(),
+                options,
+                warnings,
+            )),
+            handled_scheme_keys,
+            suppress_all_auth_placeholders: false,
+        },
+        OpenApiAuthStrategy::StaticToken => {
+            let (injection, placeholder, variable_name) = primary_scheme
+                .and_then(map_scheme_to_injection)
+                .unwrap_or((
+                    TokenInjection::BearerHeader,
+                    "REPLACE_WITH_BEARER_TOKEN".to_string(),
+                    "access_token".to_string(),
+                ));
+            ResolvedOpenApiAuth {
+                auth: Some(AuthConfigInput {
+                    enabled: true,
+                    source: AuthSource::StaticToken { value: placeholder },
+                    variable_name,
+                    injection,
+                    ..Default::default()
+                }),
+                handled_scheme_keys,
+                suppress_all_auth_placeholders: false,
+            }
+        }
+        OpenApiAuthStrategy::Auto => {
+            if options
+                .auth_operation
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
+            {
+                return ResolvedOpenApiAuth {
+                    auth: Some(build_dynamic_auth(
+                        primary_scheme,
+                        all_operations,
+                        auth_candidates,
+                        None,
+                        options,
+                        warnings,
+                    )),
+                    handled_scheme_keys,
+                    suppress_all_auth_placeholders: false,
+                };
+            }
+
+            let Some(scheme) = primary_scheme else {
+                return ResolvedOpenApiAuth {
+                    auth: None,
+                    handled_scheme_keys: HashSet::new(),
+                    suppress_all_auth_placeholders: false,
+                };
+            };
+
+            if scheme.oauth_token_url.is_some() {
+                ResolvedOpenApiAuth {
+                    auth: Some(build_dynamic_auth(
+                        Some(scheme),
+                        all_operations,
+                        auth_candidates,
+                        None,
+                        options,
+                        warnings,
+                    )),
+                    handled_scheme_keys,
+                    suppress_all_auth_placeholders: false,
+                }
+            } else {
+                if !auth_candidates.is_empty() {
+                    let cand = &auth_candidates[0];
+                    push_unique_warning(
+                        warnings,
+                        "auth_candidate_detected",
+                        &cand.operation_key,
+                        format!(
+                            "Detected candidate login/token endpoint '{}'; promote it to the Auth Provider for dynamic token acquisition",
+                            cand.operation_key
+                        ),
+                    );
+                }
+                let (injection, placeholder, variable_name) = map_scheme_to_injection(scheme)
+                    .unwrap();
+                ResolvedOpenApiAuth {
+                    auth: Some(AuthConfigInput {
+                        enabled: true,
+                        source: AuthSource::StaticToken { value: placeholder },
+                        variable_name,
+                        injection,
+                        ..Default::default()
+                    }),
+                    handled_scheme_keys,
+                    suppress_all_auth_placeholders: false,
+                }
+            }
+        }
+    }
+}
+
 fn build_single_config(
     op: &ParsedOperation,
     base_url: &str,
     security_schemes: &HashMap<String, OpenApiSecuritySchemeSummary>,
+    resolved_auth: ResolvedOpenApiAuth,
     options: &OpenApiGenerateOptions,
     warnings: &mut Vec<OpenApiWarning>,
 ) -> BenchmarkConfigInput {
@@ -272,8 +642,11 @@ fn build_single_config(
         }
     }
 
-    if !op.summary.auth_disabled {
+    if !op.summary.auth_disabled && !resolved_auth.suppress_all_auth_placeholders {
         for scheme_key in &op.summary.auth_schemes {
+            if resolved_auth.handled_scheme_keys.contains(scheme_key) {
+                continue;
+            }
             let Some(scheme) = security_schemes.get(scheme_key) else {
                 continue;
             };
@@ -350,16 +723,19 @@ fn build_single_config(
         headers,
         body_mode,
         body,
+        auth: resolved_auth.auth,
         ..Default::default()
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_sequence_config(
     title: &str,
     version: &str,
     selected: &[&ParsedOperation],
     base_url: &str,
     security_schemes: &HashMap<String, OpenApiSecuritySchemeSummary>,
+    resolved_auth: ResolvedOpenApiAuth,
     options: &OpenApiGenerateOptions,
     warnings: &mut Vec<OpenApiWarning>,
 ) -> BenchmarkConfigInput {
@@ -373,7 +749,11 @@ fn build_sequence_config(
     let mut initial_variables: Vec<ScenarioVariableInput> = Vec::new();
     let mut seeded_var_names: HashSet<String> = HashSet::new();
 
-    let shared_header_schemes = common_header_auth_schemes(selected, security_schemes);
+    let shared_header_schemes = if resolved_auth.suppress_all_auth_placeholders {
+        None
+    } else {
+        common_header_auth_schemes(selected, security_schemes, &resolved_auth.handled_scheme_keys)
+    };
     let mut default_headers = Vec::new();
     if let Some(ref shared_keys) = shared_header_schemes {
         for scheme_key in shared_keys {
@@ -479,8 +859,11 @@ fn build_sequence_config(
             }
         }
 
-        if !op.summary.auth_disabled {
+        if !op.summary.auth_disabled && !resolved_auth.suppress_all_auth_placeholders {
             for scheme_key in &op.summary.auth_schemes {
+                if resolved_auth.handled_scheme_keys.contains(scheme_key) {
+                    continue;
+                }
                 let Some(scheme) = security_schemes.get(scheme_key) else {
                     continue;
                 };
@@ -598,6 +981,7 @@ fn build_sequence_config(
 
     BenchmarkConfigInput {
         mode: RequestMode::Sequence,
+        auth: resolved_auth.auth,
         scenario: Some(ScenarioConfigInput {
             schema_version: 1,
             name: (!scenario_name.is_empty()).then_some(scenario_name),
@@ -615,6 +999,7 @@ fn build_sequence_config(
 fn common_header_auth_schemes(
     selected: &[&ParsedOperation],
     security_schemes: &HashMap<String, OpenApiSecuritySchemeSummary>,
+    handled_scheme_keys: &HashSet<String>,
 ) -> Option<Vec<String>> {
     let first = selected.first()?;
     if first.summary.auth_disabled {
@@ -626,9 +1011,10 @@ fn common_header_auth_schemes(
         .auth_schemes
         .iter()
         .filter(|k| {
-            security_schemes
-                .get(*k)
-                .is_some_and(|s| s.location == Some(OpenApiParamLocation::Header))
+            !handled_scheme_keys.contains(*k)
+                && security_schemes
+                    .get(*k)
+                    .is_some_and(|s| s.location == Some(OpenApiParamLocation::Header))
         })
         .cloned()
         .collect();
@@ -646,9 +1032,10 @@ fn common_header_auth_schemes(
             .auth_schemes
             .iter()
             .filter(|k| {
-                security_schemes
-                    .get(*k)
-                    .is_some_and(|s| s.location == Some(OpenApiParamLocation::Header))
+                !handled_scheme_keys.contains(*k)
+                    && security_schemes
+                        .get(*k)
+                        .is_some_and(|s| s.location == Some(OpenApiParamLocation::Header))
             })
             .cloned()
             .collect();

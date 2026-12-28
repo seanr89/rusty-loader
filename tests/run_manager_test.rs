@@ -1214,6 +1214,7 @@ async fn test_run_history_and_exports_redact_auth_and_setup_secrets() {
         duration: "250ms".to_string(),
         auth: Some(AuthConfigInput {
             enabled: true,
+            source: rusty_loader::auth::AuthSource::HttpEndpoint,
             method: HttpMethod::Post,
             url: format!("{}/oauth/token", server.uri()),
             headers: vec![HeaderEntry {

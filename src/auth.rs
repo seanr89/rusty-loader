@@ -23,7 +23,10 @@ use crate::scenario::config::{
     scrub_sensitive_text, CompiledExtractorSource, CompiledHeader, ExtractorSource,
 };
 use crate::scenario::extract::{parse_json_path, JsonPathExpr, MAX_EXTRACTION_BODY_BYTES};
-use crate::scenario::template::{is_builtin_var, is_valid_var_name, parse_template, BuiltInVars, TemplateString};
+use crate::scenario::template::{
+    is_builtin_var, is_template_only_value, is_valid_var_name, parse_template, BuiltInVars,
+    TemplateString,
+};
 
 const REDACTED_VALUE: &str = "[REDACTED]";
 
@@ -147,11 +150,59 @@ impl Default for TokenExpiryPolicy {
     }
 }
 
+/// File content format for [`AuthSource::File`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StaticFileFormat {
+    #[default]
+    Raw,
+    Json,
+}
+
+/// Pluggable source describing how an access token is obtained.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AuthSource {
+    /// Dynamically acquire a token from an HTTP endpoint using the request fields on [`AuthConfigInput`].
+    #[default]
+    HttpEndpoint,
+    /// Use a direct static token value or `{{var}}` template reference.
+    StaticToken {
+        value: String,
+    },
+    /// Read the token from a local raw text or JSON file at run start.
+    File {
+        path: PathBuf,
+        #[serde(default)]
+        format: StaticFileFormat,
+        #[serde(default = "default_token_extractor_source")]
+        token_source: ExtractorSource,
+    },
+    /// Read the token from a named environment variable at run start.
+    EnvVar {
+        name: String,
+    },
+}
+
+impl AuthSource {
+    /// Returns the concise source kind identifier string.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::HttpEndpoint => "http_endpoint",
+            Self::StaticToken { .. } => "static_token",
+            Self::File { .. } => "file",
+            Self::EnvVar { .. } => "env_var",
+        }
+    }
+}
+
 /// Serializable authentication provider configuration shared by Single-Request and Sequence runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthConfigInput {
     #[serde(default)]
     pub enabled: bool,
+    #[serde(default)]
+    pub source: AuthSource,
     #[serde(default = "default_post_method")]
     pub method: HttpMethod,
     #[serde(default)]
@@ -184,6 +235,7 @@ impl Default for AuthConfigInput {
     fn default() -> Self {
         Self {
             enabled: false,
+            source: AuthSource::HttpEndpoint,
             method: default_post_method(),
             url: String::new(),
             headers: Vec::new(),
@@ -223,6 +275,8 @@ pub struct AuthTestResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthMetaSummary {
     pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_kind: Option<String>,
     pub method: String,
     pub target_preview: String,
     pub scope: AuthScope,
@@ -330,15 +384,34 @@ pub enum CompiledAuthBody {
     FileBinary(Vec<u8>),
 }
 
+/// Pre-compiled token acquisition source.
+#[derive(Debug, Clone)]
+pub enum CompiledAuthSource {
+    HttpEndpoint {
+        method: Method,
+        url_template: TemplateString,
+        headers: Vec<CompiledHeader>,
+        body: CompiledAuthBody,
+        token_source: CompiledExtractorSource,
+    },
+    StaticToken {
+        value_template: TemplateString,
+    },
+    File {
+        path: PathBuf,
+        format: StaticFileFormat,
+        token_source: Option<CompiledExtractorSource>,
+    },
+    EnvVar {
+        name: String,
+    },
+}
+
 /// Validated, pre-compiled auth provider configuration ready for runtime execution.
 #[derive(Debug, Clone)]
 pub struct CompiledAuthConfig {
-    pub method: Method,
-    pub url_template: TemplateString,
+    pub source: CompiledAuthSource,
     pub target_preview: String,
-    pub headers: Vec<CompiledHeader>,
-    pub body: CompiledAuthBody,
-    pub token_source: CompiledExtractorSource,
     pub token_source_label: String,
     pub variable_name: String,
     pub injection: CompiledTokenInjection,
@@ -681,7 +754,7 @@ impl TokenManager {
 
 struct TokenAcquisitionOutcome {
     token: AcquiredToken,
-    status_code: u16,
+    status_code: Option<u16>,
 }
 
 struct AcquireTokenError {
@@ -712,11 +785,40 @@ pub struct DryRunAuthOutcome {
 }
 
 impl CompiledAuthConfig {
+    /// Returns the concise source kind identifier string.
+    pub fn source_kind(&self) -> &'static str {
+        match &self.source {
+            CompiledAuthSource::HttpEndpoint { .. } => "http_endpoint",
+            CompiledAuthSource::StaticToken { .. } => "static_token",
+            CompiledAuthSource::File { .. } => "file",
+            CompiledAuthSource::EnvVar { .. } => "env_var",
+        }
+    }
+
+    /// Returns a human-readable method/source label for summaries, dry-run traces, and UI badges.
+    pub fn method_label(&self) -> String {
+        match &self.source {
+            CompiledAuthSource::HttpEndpoint { method, .. } => method.as_str().to_string(),
+            CompiledAuthSource::StaticToken { .. } => "STATIC".to_string(),
+            CompiledAuthSource::File { .. } => "FILE".to_string(),
+            CompiledAuthSource::EnvVar { .. } => "ENV".to_string(),
+        }
+    }
+
+    /// Returns the compiled HTTP URL template when using [`CompiledAuthSource::HttpEndpoint`].
+    pub fn http_url_template(&self) -> Option<&TemplateString> {
+        match &self.source {
+            CompiledAuthSource::HttpEndpoint { url_template, .. } => Some(url_template),
+            _ => None,
+        }
+    }
+
     /// Returns a redacted [`AuthMetaSummary`] safe for `/api/meta`, JSON reports, and exports.
     pub fn meta_summary(&self) -> AuthMetaSummary {
         AuthMetaSummary {
             enabled: true,
-            method: self.method.as_str().to_string(),
+            source_kind: Some(self.source_kind().to_string()),
+            method: self.method_label(),
             target_preview: self.target_preview.clone(),
             scope: self.scope,
             injection_summary: self.injection.summary(&self.variable_name),
@@ -724,22 +826,33 @@ impl CompiledAuthConfig {
         }
     }
 
-    /// Builds an HTTP [`reqwest::Request`] for acquiring a token.
+    /// Builds an HTTP [`reqwest::Request`] for acquiring a token from an HTTP endpoint source.
     pub fn build_request(
         &self,
         vars: &HashMap<String, String>,
         built_ins: &BuiltInVars,
     ) -> Result<(Request, String, HeaderMap), String> {
-        let rendered_url = self.url_template.render(vars, built_ins);
+        let CompiledAuthSource::HttpEndpoint {
+            ref method,
+            ref url_template,
+            ref headers,
+            ref body,
+            ..
+        } = self.source
+        else {
+            return Err("auth source does not perform an HTTP request".to_string());
+        };
+
+        let rendered_url = url_template.render(vars, built_ins);
         let parsed_url = Url::parse(&rendered_url)
             .map_err(|err| format!("failed to build auth URL '{rendered_url}': {err}"))?;
         let sanitized = sanitize_url(&parsed_url);
 
-        let mut request = Request::new(self.method.clone(), parsed_url);
-        let mut resolved_headers = HeaderMap::with_capacity(self.headers.len() + 1);
+        let mut request = Request::new(method.clone(), parsed_url);
+        let mut resolved_headers = HeaderMap::with_capacity(headers.len() + 1);
         let mut has_content_type = false;
 
-        for hdr in &self.headers {
+        for hdr in headers {
             if hdr.name == CONTENT_TYPE {
                 has_content_type = true;
             }
@@ -753,7 +866,7 @@ impl CompiledAuthConfig {
             resolved_headers.append(hdr.name.clone(), val);
         }
 
-        match &self.body {
+        match body {
             CompiledAuthBody::None => {}
             CompiledAuthBody::RawJson(tpl) => {
                 if !has_content_type {
@@ -810,6 +923,131 @@ impl CompiledAuthConfig {
         built_ins: &BuiltInVars,
         generation: u64,
     ) -> Result<TokenAcquisitionOutcome, AcquireTokenError> {
+        let token_extractor = match &self.source {
+            CompiledAuthSource::HttpEndpoint { token_source, .. } => token_source,
+            CompiledAuthSource::StaticToken { value_template } => {
+                let raw_token = value_template.render(vars, built_ins).trim().to_string();
+                if raw_token.is_empty() {
+                    return Err(AcquireTokenError::from(
+                        "static auth token resolved to an empty value".to_string(),
+                    ));
+                }
+                let prebuilt_header = self.injection.build_header(&raw_token)?;
+                return Ok(TokenAcquisitionOutcome {
+                    token: AcquiredToken {
+                        raw_token,
+                        prebuilt_header,
+                        generation,
+                        acquired_at: Instant::now(),
+                        refresh_at: None,
+                        expires_at: None,
+                        expires_in_secs: None,
+                    },
+                    status_code: None,
+                });
+            }
+            CompiledAuthSource::File {
+                path,
+                format,
+                token_source,
+            } => {
+                let bytes = tokio::fs::read(path).await.map_err(|err| {
+                    AcquireTokenError::from(format!(
+                        "failed to read auth token file '{}': {err}",
+                        path.display()
+                    ))
+                })?;
+                if bytes.len() > MAX_EXTRACTION_BODY_BYTES {
+                    return Err(AcquireTokenError::from(format!(
+                        "auth token file '{}' exceeds {MAX_EXTRACTION_BODY_BYTES}B limit",
+                        path.display()
+                    )));
+                }
+                let raw_token = match format {
+                    StaticFileFormat::Raw => {
+                        let text = std::str::from_utf8(&bytes).map_err(|err| {
+                            AcquireTokenError::from(format!(
+                                "auth token file '{}' is not valid UTF-8: {err}",
+                                path.display()
+                            ))
+                        })?;
+                        text.trim().to_string()
+                    }
+                    StaticFileFormat::Json => {
+                        let extractor = token_source.as_ref().ok_or_else(|| {
+                            AcquireTokenError::from(
+                                "missing JSON token extractor for auth token file".to_string(),
+                            )
+                        })?;
+                        let parsed_json: Result<serde_json::Value, String> =
+                            serde_json::from_slice(&bytes).map_err(|err| {
+                                format!(
+                                    "invalid JSON in auth token file '{}': {err}",
+                                    path.display()
+                                )
+                            });
+                        extractor
+                            .extract_first(
+                                200,
+                                &HeaderMap::new(),
+                                Some(&bytes),
+                                Some(&parsed_json),
+                            )
+                            .map_err(AcquireTokenError::from)?
+                            .trim()
+                            .to_string()
+                    }
+                };
+                if raw_token.is_empty() {
+                    return Err(AcquireTokenError::from(format!(
+                        "token read from auth file '{}' was empty",
+                        path.display()
+                    )));
+                }
+                let prebuilt_header = self.injection.build_header(&raw_token)?;
+                return Ok(TokenAcquisitionOutcome {
+                    token: AcquiredToken {
+                        raw_token,
+                        prebuilt_header,
+                        generation,
+                        acquired_at: Instant::now(),
+                        refresh_at: None,
+                        expires_at: None,
+                        expires_in_secs: None,
+                    },
+                    status_code: None,
+                });
+            }
+            CompiledAuthSource::EnvVar { name } => {
+                let raw_token = std::env::var(name)
+                    .map_err(|_| {
+                        AcquireTokenError::from(format!(
+                            "environment variable '{name}' is not set or is empty"
+                        ))
+                    })?
+                    .trim()
+                    .to_string();
+                if raw_token.is_empty() {
+                    return Err(AcquireTokenError::from(format!(
+                        "environment variable '{name}' is not set or is empty"
+                    )));
+                }
+                let prebuilt_header = self.injection.build_header(&raw_token)?;
+                return Ok(TokenAcquisitionOutcome {
+                    token: AcquiredToken {
+                        raw_token,
+                        prebuilt_header,
+                        generation,
+                        acquired_at: Instant::now(),
+                        refresh_at: None,
+                        expires_at: None,
+                        expires_in_secs: None,
+                    },
+                    status_code: None,
+                });
+            }
+        };
+
         let (request, _resolved_url, _request_headers) = self.build_request(vars, built_ins)?;
         let mut response = auth_client
             .execute(request)
@@ -836,7 +1074,7 @@ impl CompiledAuthConfig {
             });
         }
 
-        let needs_json = self.token_source.needs_json() || self.expires_in_path.is_some();
+        let needs_json = token_extractor.needs_json() || self.expires_in_path.is_some();
         let parsed_json: Option<Result<serde_json::Value, String>> = if needs_json {
             Some(
                 serde_json::from_slice::<serde_json::Value>(&body_bytes)
@@ -846,8 +1084,7 @@ impl CompiledAuthConfig {
             None
         };
 
-        let raw_token = self
-            .token_source
+        let raw_token = token_extractor
             .extract_first(
                 status.as_u16(),
                 &resp_headers,
@@ -901,7 +1138,7 @@ impl CompiledAuthConfig {
                 expires_at,
                 expires_in_secs,
             },
-            status_code: status.as_u16(),
+            status_code: Some(status.as_u16()),
         })
     }
 
@@ -938,6 +1175,39 @@ impl CompiledAuthConfig {
         }
 
         let start = Instant::now();
+        let token_extractor = match &self.source {
+            CompiledAuthSource::HttpEndpoint { token_source, .. } => token_source,
+            _ => {
+                return match self.acquire_token(client, vars, built_ins, 1).await {
+                    Ok(acq) => {
+                        sensitive_values.push(acq.token.raw_token.clone());
+                        DryRunAuthOutcome {
+                            token: acq.token,
+                            status_code: None,
+                            latency_ms: start.elapsed().as_secs_f64() * 1000.0,
+                            bytes_received: 0,
+                            resolved_url: self.target_preview.clone(),
+                            request_headers: HashMap::new(),
+                            response_body_preview: None,
+                            response_body_truncated: false,
+                            error: None,
+                        }
+                    }
+                    Err(err) => DryRunAuthOutcome {
+                        token: empty_acquired_token(),
+                        status_code: None,
+                        latency_ms: start.elapsed().as_secs_f64() * 1000.0,
+                        bytes_received: 0,
+                        resolved_url: self.target_preview.clone(),
+                        request_headers: HashMap::new(),
+                        response_body_preview: None,
+                        response_body_truncated: false,
+                        error: Some(scrub_sensitive_text(&err.message, sensitive_values)),
+                    },
+                };
+            }
+        };
+
         match self.build_request(vars, built_ins) {
             Err(err) => DryRunAuthOutcome {
                 token: AcquiredToken {
@@ -988,7 +1258,7 @@ impl CompiledAuthConfig {
                                     };
                                 }
 
-                                let needs_json = self.token_source.needs_json()
+                                let needs_json = token_extractor.needs_json()
                                     || self.expires_in_path.is_some();
                                 let parsed_json = if needs_json {
                                     Some(
@@ -1001,7 +1271,7 @@ impl CompiledAuthConfig {
                                     None
                                 };
 
-                                match self.token_source.extract_first(
+                                match token_extractor.extract_first(
                                     status.as_u16(),
                                     &resp_headers,
                                     Some(&body_bytes),
@@ -1229,6 +1499,139 @@ pub fn validate_auth_config(
         return;
     }
 
+    let var_name = auth.variable_name.trim();
+    if var_name.is_empty() {
+        field_errors.insert(
+            "auth.variable_name".to_string(),
+            "auth token variable name cannot be empty".to_string(),
+        );
+    } else if is_builtin_var(var_name) {
+        field_errors.insert(
+            "auth.variable_name".to_string(),
+            format!("auth variable '{var_name}' cannot overwrite reserved built-in variable"),
+        );
+    } else if !is_valid_var_name(var_name) {
+        field_errors.insert(
+            "auth.variable_name".to_string(),
+            format!("invalid auth variable name '{var_name}': expected [A-Za-z_][A-Za-z0-9_]*"),
+        );
+    }
+
+    match &auth.injection {
+        TokenInjection::BearerHeader | TokenInjection::VariableOnly => {}
+        TokenInjection::CustomHeader {
+            header_name,
+            prefix,
+        } => {
+            let trimmed = header_name.trim();
+            if trimmed.is_empty() || HeaderName::from_str(trimmed).is_err() {
+                field_errors.insert(
+                    "auth.injection.header_name".to_string(),
+                    format!("invalid custom auth header name '{header_name}'"),
+                );
+            }
+            if HeaderValue::from_str(&format!("{prefix}token")).is_err() {
+                field_errors.insert(
+                    "auth.injection.prefix".to_string(),
+                    "invalid characters in auth header prefix".to_string(),
+                );
+            }
+        }
+        TokenInjection::QueryParam { param_name } => {
+            if param_name.trim().is_empty() {
+                field_errors.insert(
+                    "auth.injection.param_name".to_string(),
+                    "auth query parameter name cannot be empty".to_string(),
+                );
+            }
+        }
+    }
+
+    match &auth.source {
+        AuthSource::HttpEndpoint => {
+            validate_http_auth_source(auth, base_url, single_target_url, field_errors, warnings);
+        }
+        AuthSource::StaticToken { value } => {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                field_errors.insert(
+                    "auth.source.value".to_string(),
+                    "static auth token cannot be empty".to_string(),
+                );
+            } else if let Err(err) = parse_template(trimmed) {
+                field_errors.insert(
+                    "auth.source.value".to_string(),
+                    format!("static auth token template error: {err}"),
+                );
+            }
+        }
+        AuthSource::File {
+            path,
+            format,
+            token_source,
+        } => {
+            let path_str = path.to_string_lossy();
+            let trimmed = path_str.trim();
+            if trimmed.is_empty() {
+                field_errors.insert(
+                    "auth.source.path".to_string(),
+                    "auth token file path cannot be empty".to_string(),
+                );
+            } else {
+                match fs::metadata(trimmed) {
+                    Ok(meta) if meta.is_dir() => {
+                        field_errors.insert(
+                            "auth.source.path".to_string(),
+                            format!("'{trimmed}' is a directory, expected a token file"),
+                        );
+                    }
+                    Ok(_) => {
+                        if let Err(err) = fs::File::open(trimmed) {
+                            field_errors.insert(
+                                "auth.source.path".to_string(),
+                                format!("cannot open auth token file '{trimmed}': {err}"),
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        field_errors.insert(
+                            "auth.source.path".to_string(),
+                            format!("cannot access auth token file '{trimmed}': {err}"),
+                        );
+                    }
+                }
+            }
+            if *format == StaticFileFormat::Json {
+                if let Err(err) = compile_extractor_source(token_source) {
+                    field_errors.insert("auth.source.token_source".to_string(), err);
+                }
+            }
+        }
+        AuthSource::EnvVar { name } => {
+            let trimmed = name.trim();
+            if trimmed.is_empty() || !is_valid_var_name(trimmed) {
+                field_errors.insert(
+                    "auth.source.name".to_string(),
+                    format!(
+                        "invalid environment variable name '{name}': expected [A-Za-z_][A-Za-z0-9_]*"
+                    ),
+                );
+            } else if std::env::var(trimmed).map_or(true, |v| v.trim().is_empty()) {
+                warnings.push(format!(
+                    "Environment variable '{trimmed}' is not currently set or is empty; set it before running."
+                ));
+            }
+        }
+    }
+}
+
+fn validate_http_auth_source(
+    auth: &AuthConfigInput,
+    base_url: Option<&str>,
+    single_target_url: Option<&str>,
+    field_errors: &mut HashMap<String, String>,
+    warnings: &mut Vec<String>,
+) {
     match resolve_auth_url(&auth.url, base_url, single_target_url) {
         Ok(combined) => match parse_template(&combined) {
             Ok(tpl) => {
@@ -1247,24 +1650,6 @@ pub fn validate_auth_config(
         Err(err) => {
             field_errors.insert("auth.url".to_string(), err);
         }
-    }
-
-    let var_name = auth.variable_name.trim();
-    if var_name.is_empty() {
-        field_errors.insert(
-            "auth.variable_name".to_string(),
-            "auth token variable name cannot be empty".to_string(),
-        );
-    } else if is_builtin_var(var_name) {
-        field_errors.insert(
-            "auth.variable_name".to_string(),
-            format!("auth variable '{var_name}' cannot overwrite reserved built-in variable"),
-        );
-    } else if !is_valid_var_name(var_name) {
-        field_errors.insert(
-            "auth.variable_name".to_string(),
-            format!("invalid auth variable name '{var_name}': expected [A-Za-z_][A-Za-z0-9_]*"),
-        );
     }
 
     for (idx, hdr) in auth.headers.iter().enumerate() {
@@ -1370,36 +1755,6 @@ pub fn validate_auth_config(
         field_errors.insert("auth.token_source".to_string(), err);
     }
 
-    match &auth.injection {
-        TokenInjection::BearerHeader | TokenInjection::VariableOnly => {}
-        TokenInjection::CustomHeader {
-            header_name,
-            prefix,
-        } => {
-            let trimmed = header_name.trim();
-            if trimmed.is_empty() || HeaderName::from_str(trimmed).is_err() {
-                field_errors.insert(
-                    "auth.injection.header_name".to_string(),
-                    format!("invalid custom auth header name '{header_name}'"),
-                );
-            }
-            if HeaderValue::from_str(&format!("{prefix}token")).is_err() {
-                field_errors.insert(
-                    "auth.injection.prefix".to_string(),
-                    "invalid characters in auth header prefix".to_string(),
-                );
-            }
-        }
-        TokenInjection::QueryParam { param_name } => {
-            if param_name.trim().is_empty() {
-                field_errors.insert(
-                    "auth.injection.param_name".to_string(),
-                    "auth query parameter name cannot be empty".to_string(),
-                );
-            }
-        }
-    }
-
     if let Some(ref exp_path) = auth.expiry.expires_in_path {
         if !exp_path.trim().is_empty() {
             if let Err(err) = parse_json_path(exp_path) {
@@ -1468,85 +1823,6 @@ pub fn compile_auth_config(
         return Err(first);
     }
 
-    let combined_url = resolve_auth_url(&auth.url, base_url, single_target_url)?;
-    let url_template = parse_template(&combined_url)?;
-    let target_preview = sanitize_url_string_preserving_templates(&combined_url);
-
-    let mut sensitive_secrets = Vec::new();
-    if let Ok(parsed) = Url::parse(&combined_url) {
-        if let Some(pw) = parsed.password() {
-            if !pw.is_empty() {
-                sensitive_secrets.push(pw.to_string());
-            }
-        }
-    }
-
-    let mut headers = Vec::with_capacity(auth.headers.len());
-    for entry in &auth.headers {
-        if !entry.enabled {
-            continue;
-        }
-        let name_trimmed = entry.name.trim();
-        let header_name = HeaderName::from_bytes(name_trimmed.as_bytes())
-            .map_err(|err| format!("invalid auth header name '{name_trimmed}': {err}"))?;
-        let value_template = parse_template(entry.value.trim())?;
-        let sensitive = is_sensitive_header(name_trimmed);
-        if sensitive && !entry.value.trim().is_empty() {
-            sensitive_secrets.push(entry.value.trim().to_string());
-        }
-        headers.push(CompiledHeader {
-            name: header_name,
-            value_template,
-            sensitive,
-        });
-    }
-
-    let body = match auth.body_mode {
-        AuthBodyMode::None => CompiledAuthBody::None,
-        AuthBodyMode::RawJson => match auth.body.as_ref() {
-            Some(raw) if !raw.is_empty() => {
-                collect_json_secrets(raw, &mut sensitive_secrets);
-                CompiledAuthBody::RawJson(parse_template(raw)?)
-            }
-            _ => CompiledAuthBody::None,
-        },
-        AuthBodyMode::FormUrlEncoded => {
-            let mut fields = Vec::new();
-            for field in &auth.form_fields {
-                if !field.enabled {
-                    continue;
-                }
-                let key = field.key.trim().to_string();
-                let is_secret = field.sensitive || is_sensitive_var_name(&key);
-                if is_secret && !field.value.is_empty() {
-                    sensitive_secrets.push(field.value.clone());
-                }
-                let val_tpl = parse_template(&field.value)?;
-                fields.push((key, val_tpl));
-            }
-            CompiledAuthBody::FormUrlEncoded(fields)
-        }
-        AuthBodyMode::File => {
-            let path = auth
-                .body_file
-                .as_ref()
-                .ok_or_else(|| "auth body file path missing".to_string())?;
-            let path_str = path.to_string_lossy();
-            let trimmed = path_str.trim();
-            let bytes = fs::read(trimmed)
-                .map_err(|err| format!("failed to read auth body file '{trimmed}': {err}"))?;
-            if bytes.is_empty() {
-                CompiledAuthBody::None
-            } else if let Ok(text) = std::str::from_utf8(&bytes) {
-                collect_json_secrets(text, &mut sensitive_secrets);
-                CompiledAuthBody::FileText(parse_template(text)?)
-            } else {
-                CompiledAuthBody::FileBinary(bytes)
-            }
-        }
-    };
-
-    let token_source = compile_extractor_source(&auth.token_source)?;
     let injection = match &auth.injection {
         TokenInjection::BearerHeader => CompiledTokenInjection::BearerHeader,
         TokenInjection::CustomHeader {
@@ -1563,48 +1839,209 @@ pub fn compile_auth_config(
         TokenInjection::VariableOnly => CompiledTokenInjection::VariableOnly,
     };
 
-    let expires_in_path = auth
-        .expiry
-        .expires_in_path
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(parse_json_path)
-        .transpose()?;
+    match &auth.source {
+        AuthSource::HttpEndpoint => {
+            let combined_url = resolve_auth_url(&auth.url, base_url, single_target_url)?;
+            let url_template = parse_template(&combined_url)?;
+            let target_preview = sanitize_url_string_preserving_templates(&combined_url);
 
-    let fixed_ttl = auth
-        .expiry
-        .fixed_ttl
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(parse_duration)
-        .transpose()?;
+            let mut sensitive_secrets = Vec::new();
+            if let Ok(parsed) = Url::parse(&combined_url) {
+                if let Some(pw) = parsed.password() {
+                    if !pw.is_empty() {
+                        sensitive_secrets.push(pw.to_string());
+                    }
+                }
+            }
 
-    let refresh_margin = parse_duration(&auth.expiry.refresh_margin)?;
-    let timeout = match auth.timeout.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(raw) => parse_timeout(raw)?,
-        None => default_timeout,
-    };
+            let mut headers = Vec::with_capacity(auth.headers.len());
+            for entry in &auth.headers {
+                if !entry.enabled {
+                    continue;
+                }
+                let name_trimmed = entry.name.trim();
+                let header_name = HeaderName::from_bytes(name_trimmed.as_bytes())
+                    .map_err(|err| format!("invalid auth header name '{name_trimmed}': {err}"))?;
+                let value_template = parse_template(entry.value.trim())?;
+                let sensitive = is_sensitive_header(name_trimmed);
+                if sensitive && !entry.value.trim().is_empty() {
+                    sensitive_secrets.push(entry.value.trim().to_string());
+                }
+                headers.push(CompiledHeader {
+                    name: header_name,
+                    value_template,
+                    sensitive,
+                });
+            }
 
-    Ok(CompiledAuthConfig {
-        method: Method::from(auth.method),
-        url_template,
-        target_preview,
-        headers,
-        body,
-        token_source,
-        token_source_label: auth.token_source.display_label(),
-        variable_name: auth.variable_name.trim().to_string(),
-        injection,
-        scope: auth.scope,
-        expires_in_path,
-        fixed_ttl,
-        refresh_margin,
-        refresh_on_401: auth.expiry.refresh_on_401,
-        timeout,
-        sensitive_secrets,
-    })
+            let body = match auth.body_mode {
+                AuthBodyMode::None => CompiledAuthBody::None,
+                AuthBodyMode::RawJson => match auth.body.as_ref() {
+                    Some(raw) if !raw.is_empty() => {
+                        collect_json_secrets(raw, &mut sensitive_secrets);
+                        CompiledAuthBody::RawJson(parse_template(raw)?)
+                    }
+                    _ => CompiledAuthBody::None,
+                },
+                AuthBodyMode::FormUrlEncoded => {
+                    let mut fields = Vec::new();
+                    for field in &auth.form_fields {
+                        if !field.enabled {
+                            continue;
+                        }
+                        let key = field.key.trim().to_string();
+                        let is_secret = field.sensitive || is_sensitive_var_name(&key);
+                        if is_secret && !field.value.is_empty() {
+                            sensitive_secrets.push(field.value.clone());
+                        }
+                        let val_tpl = parse_template(&field.value)?;
+                        fields.push((key, val_tpl));
+                    }
+                    CompiledAuthBody::FormUrlEncoded(fields)
+                }
+                AuthBodyMode::File => {
+                    let path = auth
+                        .body_file
+                        .as_ref()
+                        .ok_or_else(|| "auth body file path missing".to_string())?;
+                    let path_str = path.to_string_lossy();
+                    let trimmed = path_str.trim();
+                    let bytes = fs::read(trimmed)
+                        .map_err(|err| format!("failed to read auth body file '{trimmed}': {err}"))?;
+                    if bytes.is_empty() {
+                        CompiledAuthBody::None
+                    } else if let Ok(text) = std::str::from_utf8(&bytes) {
+                        collect_json_secrets(text, &mut sensitive_secrets);
+                        CompiledAuthBody::FileText(parse_template(text)?)
+                    } else {
+                        CompiledAuthBody::FileBinary(bytes)
+                    }
+                }
+            };
+
+            let token_source = compile_extractor_source(&auth.token_source)?;
+            let expires_in_path = auth
+                .expiry
+                .expires_in_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(parse_json_path)
+                .transpose()?;
+
+            let fixed_ttl = auth
+                .expiry
+                .fixed_ttl
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(parse_duration)
+                .transpose()?;
+
+            let refresh_margin = parse_duration(&auth.expiry.refresh_margin)?;
+            let timeout = match auth.timeout.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(raw) => parse_timeout(raw)?,
+                None => default_timeout,
+            };
+
+            Ok(CompiledAuthConfig {
+                source: CompiledAuthSource::HttpEndpoint {
+                    method: Method::from(auth.method),
+                    url_template,
+                    headers,
+                    body,
+                    token_source,
+                },
+                target_preview,
+                token_source_label: auth.token_source.display_label(),
+                variable_name: auth.variable_name.trim().to_string(),
+                injection,
+                scope: auth.scope,
+                expires_in_path,
+                fixed_ttl,
+                refresh_margin,
+                refresh_on_401: auth.expiry.refresh_on_401,
+                timeout,
+                sensitive_secrets,
+            })
+        }
+        AuthSource::StaticToken { value } => {
+            let trimmed = value.trim();
+            let value_template = parse_template(trimmed)?;
+            let mut sensitive_secrets = Vec::new();
+            let target_preview = if value_template.is_static() {
+                if !trimmed.is_empty() {
+                    sensitive_secrets.push(trimmed.to_string());
+                }
+                "static token".to_string()
+            } else {
+                "static template".to_string()
+            };
+            Ok(CompiledAuthConfig {
+                source: CompiledAuthSource::StaticToken { value_template },
+                target_preview,
+                token_source_label: "static".to_string(),
+                variable_name: auth.variable_name.trim().to_string(),
+                injection,
+                scope: auth.scope,
+                expires_in_path: None,
+                fixed_ttl: None,
+                refresh_margin: Duration::ZERO,
+                refresh_on_401: false,
+                timeout: default_timeout,
+                sensitive_secrets,
+            })
+        }
+        AuthSource::File {
+            path,
+            format,
+            token_source,
+        } => {
+            let trimmed_path = PathBuf::from(path.to_string_lossy().trim());
+            let (compiled_ext, label) = match format {
+                StaticFileFormat::Raw => (None, "file:raw".to_string()),
+                StaticFileFormat::Json => (
+                    Some(compile_extractor_source(token_source)?),
+                    format!("file:{}", token_source.display_label()),
+                ),
+            };
+            Ok(CompiledAuthConfig {
+                target_preview: trimmed_path.display().to_string(),
+                source: CompiledAuthSource::File {
+                    path: trimmed_path,
+                    format: *format,
+                    token_source: compiled_ext,
+                },
+                token_source_label: label,
+                variable_name: auth.variable_name.trim().to_string(),
+                injection,
+                scope: auth.scope,
+                expires_in_path: None,
+                fixed_ttl: None,
+                refresh_margin: Duration::ZERO,
+                refresh_on_401: false,
+                timeout: default_timeout,
+                sensitive_secrets: Vec::new(),
+            })
+        }
+        AuthSource::EnvVar { name } => {
+            let trimmed = name.trim().to_string();
+            Ok(CompiledAuthConfig {
+                target_preview: format!("${trimmed}"),
+                token_source_label: format!("env:{trimmed}"),
+                source: CompiledAuthSource::EnvVar { name: trimmed },
+                variable_name: auth.variable_name.trim().to_string(),
+                injection,
+                scope: auth.scope,
+                expires_in_path: None,
+                fixed_ttl: None,
+                refresh_margin: Duration::ZERO,
+                refresh_on_401: false,
+                timeout: default_timeout,
+                sensitive_secrets: Vec::new(),
+            })
+        }
+    }
 }
 
 fn collect_json_secrets(raw: &str, secrets: &mut Vec<String>) {
@@ -1717,7 +2154,7 @@ pub async fn execute_auth_test(
             let len = acq.token.raw_token.len();
             AuthTestResponse {
                 passed: true,
-                status_code: Some(acq.status_code),
+                status_code: acq.status_code,
                 latency_ms,
                 token_length: Some(len),
                 token_preview_redacted: Some(format!("[REDACTED (len={len})]")),
@@ -1749,19 +2186,33 @@ pub async fn execute_auth_test(
     }
 }
 
-/// Returns a cloned [`AuthConfigInput`] with URL userinfo, headers, form fields, and body secrets masked.
+/// Returns a cloned [`AuthConfigInput`] with URL userinfo, static tokens, headers, form fields, and body secrets masked.
+///
+/// Template-only values (such as `"Bearer {{access_token}}"` or `"{{client_secret}}"`) are preserved.
 pub fn redact_auth_config(auth: &AuthConfigInput) -> AuthConfigInput {
     let mut out = auth.clone();
     out.url = sanitize_url_string_preserving_templates(&out.url);
 
+    if let AuthSource::StaticToken { ref mut value } = out.source {
+        if !value.is_empty() && !is_template_only_value(value) {
+            *value = REDACTED_VALUE.to_string();
+        }
+    }
+
     for header in &mut out.headers {
-        if is_sensitive_header(&header.name) && !header.value.is_empty() {
+        if is_sensitive_header(&header.name)
+            && !header.value.is_empty()
+            && !is_template_only_value(&header.value)
+        {
             header.value = REDACTED_VALUE.to_string();
         }
     }
 
     for field in &mut out.form_fields {
-        if (field.sensitive || is_sensitive_var_name(&field.key)) && !field.value.is_empty() {
+        if (field.sensitive || is_sensitive_var_name(&field.key))
+            && !field.value.is_empty()
+            && !is_template_only_value(&field.value)
+        {
             field.value = REDACTED_VALUE.to_string();
         }
     }
@@ -1789,7 +2240,7 @@ fn redact_auth_body(raw: &str, mode: AuthBodyMode) -> String {
         for segment in raw.split('&') {
             if let Some((k, v)) = segment.split_once('=') {
                 any_eq = true;
-                if is_sensitive_var_name(k) && !v.is_empty() {
+                if is_sensitive_var_name(k) && !v.is_empty() && !is_template_only_value(v) {
                     pairs.push(format!("{k}={REDACTED_VALUE}"));
                 } else {
                     pairs.push(segment.to_string());
@@ -1803,7 +2254,11 @@ fn redact_auth_body(raw: &str, mode: AuthBodyMode) -> String {
         }
     }
 
-    REDACTED_VALUE.to_string()
+    if is_template_only_value(raw) {
+        raw.to_string()
+    } else {
+        REDACTED_VALUE.to_string()
+    }
 }
 
 fn redact_json_value_in_place(val: &mut serde_json::Value) {
@@ -1812,7 +2267,7 @@ fn redact_json_value_in_place(val: &mut serde_json::Value) {
             for (k, v) in map.iter_mut() {
                 if is_sensitive_var_name(k) {
                     let should_mask = match v {
-                        serde_json::Value::String(s) => !s.is_empty(),
+                        serde_json::Value::String(s) => !s.is_empty() && !is_template_only_value(s),
                         serde_json::Value::Null => false,
                         _ => true,
                     };

@@ -159,6 +159,17 @@ pub struct OpenApiOperationSummary {
     pub warnings: Vec<String>,
 }
 
+/// Candidate login/token endpoint discovered in an OpenAPI spec for dynamic auth promotion.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenApiAuthCandidate {
+    pub operation_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<String>,
+    pub method: HttpMethod,
+    pub path: String,
+    pub name: String,
+}
+
 /// Complete inspection catalog returned for an OpenAPI 3.0 / 3.1 specification.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenApiCatalog {
@@ -174,9 +185,29 @@ pub struct OpenApiCatalog {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub security_schemes: Vec<OpenApiSecuritySchemeSummary>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auth_candidates: Vec<OpenApiAuthCandidate>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub operations: Vec<OpenApiOperationSummary>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<OpenApiWarning>,
+}
+
+/// How authentication declared in an OpenAPI spec should be mapped into [`BenchmarkConfigInput`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum OpenApiAuthStrategy {
+    /// Use `oauth_token_url` when present, promote `auth_operation` if supplied, else use `StaticToken` auth provider.
+    #[default]
+    Auto,
+    /// Configure an `HttpEndpoint` auth provider using `token_url`, `oauth_token_url`, or a candidate login endpoint.
+    DynamicEndpoint {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token_url: Option<String>,
+    },
+    /// Configure a `StaticToken` auth provider without injecting duplicate `Authorization` headers.
+    StaticToken,
+    /// Import operations without configuring an auth provider or injecting auth placeholders.
+    None,
 }
 
 /// Target configuration mode when generating [`BenchmarkConfigInput`] from OpenAPI operations.
@@ -204,6 +235,10 @@ pub struct OpenApiGenerateOptions {
     pub include_optional_params: bool,
     #[serde(default = "default_true")]
     pub generate_example_bodies: bool,
+    #[serde(default)]
+    pub auth_strategy: OpenApiAuthStrategy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_operation: Option<String>,
 }
 
 impl Default for OpenApiGenerateOptions {
@@ -215,6 +250,8 @@ impl Default for OpenApiGenerateOptions {
             server_url: None,
             include_optional_params: false,
             generate_example_bodies: true,
+            auth_strategy: OpenApiAuthStrategy::Auto,
+            auth_operation: None,
         }
     }
 }

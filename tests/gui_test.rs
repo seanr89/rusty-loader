@@ -219,7 +219,13 @@ async fn test_gui_static_assets_and_meta_header_redaction() {
     assert!(html.contains(r#"id="cfg-add-setup-step-btn""#));
     assert!(html.contains(r#"id="cfg-var-chips""#));
     assert!(html.contains(r#"id="cfg-setup-steps-list""#));
+    assert!(html.contains(r#"id="cfg-auth-source-type""#));
+    assert!(html.contains(r#"id="cfg-auth-conflict-banner""#));
     assert!(html.contains(r#"id="studio-auth-details""#));
+    assert!(html.contains(r#"id="studio-auth-source-type""#));
+    assert!(html.contains(r#"id="studio-auth-conflict-banner""#));
+    assert!(html.contains(r#"id="step-promote-auth-btn""#));
+    assert!(html.contains(r#"id="openapi-auth-strategy""#));
     assert!(html.contains(r#"id="studio-auth-test-btn""#));
     assert!(html.contains(r#"id="studio-auth-test-result""#));
     assert!(html.contains(r#"id="studio-setup-pipeline-list""#));
@@ -286,6 +292,8 @@ async fn test_gui_static_assets_and_meta_header_redaction() {
     assert!(js.contains("/api/stop"));
     assert!(js.contains("/api/presets/recent"));
     assert!(js.contains("/api/auth/test"));
+    assert!(js.contains("promoteStepToAuthProvider"));
+    assert!(js.contains("removeRedundantAuthorizationHeaders"));
     assert!(js.contains("kpi-refresh-interval-ms"));
     assert!(js.contains("initKpiRefreshControls"));
     assert!(js.contains("clearMonitorView"));
@@ -854,6 +862,7 @@ async fn test_interactive_auth_test_endpoint_session_guard_and_redaction() {
         url: format!("{}/v1/orders", auth_server.uri()),
         auth: Some(AuthConfigInput {
             enabled: true,
+            source: rusty_loader::auth::AuthSource::HttpEndpoint,
             method: HttpMethod::Post,
             url: "/oauth/token".to_string(),
             headers: Vec::new(),
@@ -943,6 +952,94 @@ async fn test_interactive_auth_test_endpoint_session_guard_and_redaction() {
     assert_eq!(fail_resp.status_code, Some(401));
     assert!(fail_resp.error.is_some());
 
+    // 3b. StaticToken, File, and EnvVar sources work via /api/auth/test
+    let static_raw = client
+        .post(format!("{base_url}/api/auth/test"))
+        .header("X-RL-Session", &token)
+        .json(&serde_json::json!({
+            "enabled": true,
+            "source": { "type": "static_token", "value": "gui-static-secret-abc" },
+            "variable_name": "access_token",
+            "injection": { "type": "bearer_header" }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(!static_raw.contains("gui-static-secret-abc"));
+    let static_json: serde_json::Value = serde_json::from_str(&static_raw).unwrap();
+    assert_eq!(static_json["passed"], true);
+    assert!(static_json["status_code"].is_null());
+
+    let tok_file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(tok_file.path(), "gui-file-token-xyz\n").unwrap();
+    let file_resp: AuthTestResponse = client
+        .post(format!("{base_url}/api/auth/test"))
+        .header("X-RL-Session", &token)
+        .json(&serde_json::json!({
+            "enabled": true,
+            "source": { "type": "file", "path": tok_file.path(), "format": "raw" },
+            "variable_name": "access_token",
+            "injection": { "type": "bearer_header" }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(file_resp.passed);
+    assert_eq!(file_resp.status_code, None);
+
+    const GUI_ENV_VAR: &str = "RL_TEST_ENV_TOKEN_GUI_3";
+    std::env::set_var(GUI_ENV_VAR, "gui-env-token-456");
+    let env_resp: AuthTestResponse = client
+        .post(format!("{base_url}/api/auth/test"))
+        .header("X-RL-Session", &token)
+        .json(&serde_json::json!({
+            "enabled": true,
+            "source": { "type": "env_var", "name": GUI_ENV_VAR },
+            "variable_name": "access_token",
+            "injection": { "type": "bearer_header" }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    std::env::remove_var(GUI_ENV_VAR);
+    assert!(env_resp.passed);
+    assert_eq!(env_resp.status_code, None);
+
+    // 3c. /api/runs/validate surfaces redundant Authorization header warning
+    let conflict_json: serde_json::Value = client
+        .post(format!("{base_url}/api/runs/validate"))
+        .header("X-RL-Session", &token)
+        .json(&serde_json::json!({
+            "mode": "single",
+            "url": "https://api.example.com/v1/orders",
+            "headers": [{ "name": "Authorization", "value": "Bearer manual", "enabled": true }],
+            "auth": {
+                "enabled": true,
+                "source": { "type": "static_token", "value": "tok" },
+                "injection": { "type": "bearer_header" }
+            }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(conflict_json["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|w| w.as_str().unwrap_or("").contains("Redundant Authorization header")));
+
     // 4. MetaResponse for compiled auth + setup_steps exposes redacted AuthMetaSummary
     let compiled = BenchmarkConfig::from_input(payload).expect("compile config");
     let meta = meta_from_config(&compiled, TelemetryPhase::Idle, GuiMode::Interactive, None, None, None);
@@ -984,6 +1081,13 @@ info:
 servers:
   - url: https://api.interactive.example/v1
 paths:
+  /auth/login:
+    post:
+      operationId: loginUser
+      security: []
+      responses:
+        "200":
+          description: ok
   /pets:
     get:
       operationId: listPets
@@ -1031,7 +1135,9 @@ paths:
     assert_eq!(inspect_resp.status(), StatusCode::OK);
     let inspect_json: serde_json::Value = inspect_resp.json().await.unwrap();
     assert_eq!(inspect_json["catalog"]["title"], "Interactive API");
-    assert_eq!(inspect_json["catalog"]["operations"].as_array().unwrap().len(), 2);
+    assert_eq!(inspect_json["catalog"]["operations"].as_array().unwrap().len(), 3);
+    assert_eq!(inspect_json["catalog"]["auth_candidates"].as_array().unwrap().len(), 1);
+    assert_eq!(inspect_json["catalog"]["auth_candidates"][0]["path"], "/auth/login");
 
     // 3. Authenticated /api/openapi/generate produces Sequence BenchmarkConfigInput
     let gen_resp = client
@@ -1045,7 +1151,9 @@ paths:
                 "selected_operations": ["createPet", "listPets"],
                 "server_url": "https://override.example/v2",
                 "include_optional_params": false,
-                "generate_example_bodies": true
+                "generate_example_bodies": true,
+                "auth_strategy": { "type": "dynamic_endpoint", "token_url": null },
+                "auth_operation": "loginUser"
             }
         }))
         .send()
@@ -1054,6 +1162,9 @@ paths:
     assert_eq!(gen_resp.status(), StatusCode::OK);
     let gen_json: serde_json::Value = gen_resp.json().await.unwrap();
     assert_eq!(gen_json["config"]["mode"], "sequence");
+    assert_eq!(gen_json["config"]["auth"]["enabled"], true);
+    assert_eq!(gen_json["config"]["auth"]["source"]["type"], "http_endpoint");
+    assert_eq!(gen_json["config"]["auth"]["url"], "/auth/login");
     assert_eq!(
         gen_json["config"]["scenario"]["base_url"],
         "https://override.example/v2"

@@ -8,8 +8,8 @@ use wiremock::matchers::{body_string_contains, header, method, path, query_param
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
 use rusty_loader::auth::{
-    redact_auth_config, AuthBodyMode, AuthConfigInput, AuthFormField, AuthScope, TokenExpiryPolicy,
-    TokenInjection,
+    redact_auth_config, AuthBodyMode, AuthConfigInput, AuthFormField, AuthScope, AuthSource,
+    StaticFileFormat, TokenExpiryPolicy, TokenInjection,
 };
 use rusty_loader::cli::HttpMethod;
 use rusty_loader::config::{
@@ -82,6 +82,7 @@ impl Respond for VuAuthTokenRecorder {
 fn base_oauth_config(auth_url: &str, scope: AuthScope) -> AuthConfigInput {
     AuthConfigInput {
         enabled: true,
+        source: AuthSource::HttpEndpoint,
         method: HttpMethod::Post,
         url: auth_url.to_string(),
         headers: Vec::new(),
@@ -1057,4 +1058,486 @@ async fn test_json_list_by_vu_id_and_variable_only_injection() {
         3,
         "ByVuId across 3 VUs and 3 items should assign all 3 tenants, got {tenants:?}"
     );
+}
+
+#[test]
+fn test_auth_config_v1_json_without_source_defaults_to_http_endpoint() {
+    let legacy_json = json!({
+        "enabled": true,
+        "method": "POST",
+        "url": "https://auth.example.com/oauth/token",
+        "headers": [],
+        "body_mode": "none",
+        "form_fields": [],
+        "token_source": { "type": "json_path", "path": "$.access_token" },
+        "variable_name": "access_token",
+        "injection": { "type": "bearer_header" },
+        "scope": "run_shared",
+        "expiry": { "refresh_margin": "30s", "refresh_on_401": true }
+    });
+    let parsed: AuthConfigInput =
+        serde_json::from_value(legacy_json).expect("legacy v1 AuthConfigInput deserializes");
+    assert_eq!(parsed.source, AuthSource::HttpEndpoint);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_static_token_literal_and_template_live_dry_run_and_redaction() {
+    let api_server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/static"))
+        .and(header("authorization", "Bearer static-secret-token-xyz"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("ok"))
+        .mount(&api_server)
+        .await;
+
+    let static_auth = AuthConfigInput {
+        enabled: true,
+        source: AuthSource::StaticToken {
+            value: "static-secret-token-xyz".to_string(),
+        },
+        variable_name: "access_token".to_string(),
+        injection: TokenInjection::BearerHeader,
+        ..Default::default()
+    };
+
+    // Execute auth test
+    let test_res = rusty_loader::auth::execute_auth_test(
+        &static_auth,
+        None,
+        Some(&format!("{}/v1/static", api_server.uri())),
+        Duration::from_secs(2),
+        &std::collections::HashMap::new(),
+    )
+    .await;
+    assert!(test_res.passed, "error: {:?}", test_res.error);
+    assert_eq!(test_res.status_code, None);
+    assert_eq!(test_res.token_length, Some("static-secret-token-xyz".len()));
+    assert!(!serde_json::to_string(&test_res)
+        .unwrap()
+        .contains("static-secret-token-xyz"));
+
+    // Live run + meta_summary must not leak static token
+    let input = BenchmarkConfigInput {
+        mode: RequestMode::Single,
+        url: format!("{}/v1/static", api_server.uri()),
+        concurrency: 2,
+        duration: "150ms".to_string(),
+        auth: Some(static_auth.clone()),
+        ..Default::default()
+    };
+    let config = BenchmarkConfig::from_input(input.clone()).expect("compile static token config");
+    let meta = config.auth_meta().expect("auth meta");
+    assert_eq!(meta.method, "STATIC");
+    assert_eq!(meta.source_kind.as_deref(), Some("static_token"));
+    assert!(!meta.target_preview.contains("static-secret-token-xyz"));
+
+    let dry_run = execute_dry_run(&config).await.expect("dry run");
+    assert!(dry_run.completed);
+    assert_eq!(dry_run.steps[0].phase, DryRunPhase::Auth);
+    assert_eq!(dry_run.steps[0].method, "STATIC");
+    assert!(!serde_json::to_string(&dry_run)
+        .unwrap()
+        .contains("static-secret-token-xyz"));
+
+    let stats = TestController::from_config(config)
+        .unwrap()
+        .with_signal_handler(false)
+        .run()
+        .await
+        .unwrap();
+    assert_eq!(stats.successful_requests, stats.total_requests);
+
+    // Template StaticToken in Sequence mode resolves from initial_variables and survives redaction
+    let tpl_input = BenchmarkConfigInput {
+        mode: RequestMode::Sequence,
+        concurrency: 2,
+        duration: "150ms".to_string(),
+        auth: Some(AuthConfigInput {
+            enabled: true,
+            source: AuthSource::StaticToken {
+                value: "{{api_tok}}".to_string(),
+            },
+            variable_name: "access_token".to_string(),
+            injection: TokenInjection::BearerHeader,
+            ..Default::default()
+        }),
+        scenario: Some(ScenarioConfigInput {
+            base_url: Some(api_server.uri()),
+            initial_variables: vec![rusty_loader::scenario::ScenarioVariableInput {
+                name: "api_tok".to_string(),
+                value: "static-secret-token-xyz".to_string(),
+                sensitive: true,
+            }],
+            steps: vec![ApiStepInput {
+                id: "s1".to_string(),
+                name: "Call".to_string(),
+                enabled: true,
+                phase: StepLifecyclePhase::Iteration,
+                use_auth: true,
+                method: HttpMethod::Get,
+                url: "/v1/static".to_string(),
+                headers: Vec::new(),
+                body_mode: BodyMode::None,
+                body: None,
+                body_file: None,
+                timeout: None,
+                think_time: None,
+                extractors: Vec::new(),
+                assertions: StepAssertionsInput::default(),
+                on_failure: StepFailurePolicy::AbortIteration,
+            }],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let tpl_cfg = BenchmarkConfig::from_input(tpl_input.clone()).expect("compile template static");
+    let tpl_dry = execute_dry_run(&tpl_cfg).await.expect("tpl dry run");
+    assert!(tpl_dry.completed);
+
+    let redacted_tpl = redact_config_input(&tpl_input);
+    let AuthSource::StaticToken { value } = redacted_tpl.auth.unwrap().source else {
+        panic!("expected StaticToken");
+    };
+    assert_eq!(value, "{{api_tok}}");
+    let redacted_literal = redact_auth_config(&static_auth);
+    let AuthSource::StaticToken { value: lit_val } = redacted_literal.source else {
+        panic!("expected StaticToken");
+    };
+    assert_eq!(lit_val, "[REDACTED]");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_auth_source_file_raw_and_json_and_missing_validation() {
+    let api_server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/file-raw"))
+        .and(header("authorization", "Bearer raw-file-token-42"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("ok"))
+        .mount(&api_server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/file-json"))
+        .and(header("authorization", "Bearer json-file-token-99"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("ok"))
+        .mount(&api_server)
+        .await;
+
+    let raw_file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(raw_file.path(), "  raw-file-token-42\n").unwrap();
+    let json_file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+        json_file.path(),
+        r#"{"auth":{"token":"json-file-token-99"}}"#,
+    )
+    .unwrap();
+
+    // Raw file
+    let raw_cfg = BenchmarkConfig::from_input(BenchmarkConfigInput {
+        mode: RequestMode::Single,
+        url: format!("{}/v1/file-raw", api_server.uri()),
+        concurrency: 2,
+        duration: "150ms".to_string(),
+        auth: Some(AuthConfigInput {
+            enabled: true,
+            source: AuthSource::File {
+                path: raw_file.path().to_path_buf(),
+                format: StaticFileFormat::Raw,
+                token_source: ExtractorSource::JsonPath {
+                    path: "$.access_token".to_string(),
+                },
+            },
+            ..Default::default()
+        }),
+        ..Default::default()
+    })
+    .expect("compile raw file auth");
+    assert_eq!(raw_cfg.auth_meta().unwrap().method, "FILE");
+    let raw_stats = TestController::from_config(raw_cfg)
+        .unwrap()
+        .with_signal_handler(false)
+        .run()
+        .await
+        .unwrap();
+    assert_eq!(raw_stats.successful_requests, raw_stats.total_requests);
+
+    // JSON file
+    let json_cfg = BenchmarkConfig::from_input(BenchmarkConfigInput {
+        mode: RequestMode::Single,
+        url: format!("{}/v1/file-json", api_server.uri()),
+        concurrency: 2,
+        duration: "150ms".to_string(),
+        auth: Some(AuthConfigInput {
+            enabled: true,
+            source: AuthSource::File {
+                path: json_file.path().to_path_buf(),
+                format: StaticFileFormat::Json,
+                token_source: ExtractorSource::JsonPath {
+                    path: "$.auth.token".to_string(),
+                },
+            },
+            ..Default::default()
+        }),
+        ..Default::default()
+    })
+    .expect("compile json file auth");
+    let json_dry = execute_dry_run(&json_cfg).await.unwrap();
+    assert!(json_dry.completed);
+    assert!(!serde_json::to_string(&json_dry)
+        .unwrap()
+        .contains("json-file-token-99"));
+
+    // Missing file fails validation
+    let missing_input = BenchmarkConfigInput {
+        mode: RequestMode::Single,
+        url: format!("{}/v1/file-raw", api_server.uri()),
+        auth: Some(AuthConfigInput {
+            enabled: true,
+            source: AuthSource::File {
+                path: "/nonexistent/rusty-loader-missing-token.txt".into(),
+                format: StaticFileFormat::Raw,
+                token_source: ExtractorSource::JsonPath {
+                    path: "$.access_token".to_string(),
+                },
+            },
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let (report, _) = validate_input_with_review(&missing_input, None);
+    assert!(!report.valid);
+    assert!(report.field_errors.contains_key("auth.source.path"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_auth_source_env_var_live_dry_run_and_missing_warning() {
+    let api_server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/env"))
+        .and(header("authorization", "Bearer env-secret-token-77"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("ok"))
+        .mount(&api_server)
+        .await;
+
+    const SET_VAR: &str = "RL_TEST_ENV_TOKEN_LIVE_1";
+    const MISSING_VAR: &str = "RL_TEST_ENV_TOKEN_MISSING_2";
+    std::env::set_var(SET_VAR, "env-secret-token-77");
+    std::env::remove_var(MISSING_VAR);
+
+    let set_input = BenchmarkConfigInput {
+        mode: RequestMode::Single,
+        url: format!("{}/v1/env", api_server.uri()),
+        concurrency: 2,
+        duration: "150ms".to_string(),
+        auth: Some(AuthConfigInput {
+            enabled: true,
+            source: AuthSource::EnvVar {
+                name: SET_VAR.to_string(),
+            },
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let cfg = BenchmarkConfig::from_input(set_input).expect("compile env auth");
+    assert_eq!(cfg.auth_meta().unwrap().method, "ENV");
+    let dry = execute_dry_run(&cfg).await.unwrap();
+    assert!(dry.completed);
+    assert!(!serde_json::to_string(&dry)
+        .unwrap()
+        .contains("env-secret-token-77"));
+
+    let stats = TestController::from_config(cfg)
+        .unwrap()
+        .with_signal_handler(false)
+        .run()
+        .await
+        .unwrap();
+    assert_eq!(stats.successful_requests, stats.total_requests);
+
+    // Missing env var produces validation warning and fails execute_auth_test cleanly
+    let missing_auth = AuthConfigInput {
+        enabled: true,
+        source: AuthSource::EnvVar {
+            name: MISSING_VAR.to_string(),
+        },
+        ..Default::default()
+    };
+    let (report, _) = validate_input_with_review(
+        &BenchmarkConfigInput {
+            mode: RequestMode::Single,
+            url: format!("{}/v1/env", api_server.uri()),
+            auth: Some(missing_auth.clone()),
+            ..Default::default()
+        },
+        None,
+    );
+    assert!(report.valid);
+    assert!(report
+        .warnings
+        .iter()
+        .any(|w| w.contains(MISSING_VAR)));
+
+    let test_res = rusty_loader::auth::execute_auth_test(
+        &missing_auth,
+        None,
+        None,
+        Duration::from_secs(2),
+        &std::collections::HashMap::new(),
+    )
+    .await;
+    assert!(!test_res.passed);
+    assert!(test_res.error.unwrap_or_default().contains(MISSING_VAR));
+
+    std::env::remove_var(SET_VAR);
+}
+
+#[test]
+fn test_bearer_header_conflict_warnings_and_template_preserving_redaction() {
+    let bearer_auth = AuthConfigInput {
+        enabled: true,
+        source: AuthSource::StaticToken {
+            value: "tok-123".to_string(),
+        },
+        injection: TokenInjection::BearerHeader,
+        ..Default::default()
+    };
+
+    // 1. Sequence mode: default_headers Authorization + use_auth=true step Authorization warn;
+    //    use_auth=false step does NOT warn.
+    let seq_conflict = BenchmarkConfigInput {
+        mode: RequestMode::Sequence,
+        auth: Some(bearer_auth.clone()),
+        scenario: Some(ScenarioConfigInput {
+            base_url: Some("https://api.example.com".to_string()),
+            default_headers: vec![HeaderEntry {
+                name: "Authorization".to_string(),
+                value: "Bearer {{bearer_token}}".to_string(),
+                enabled: true,
+            }],
+            steps: vec![
+                ApiStepInput {
+                    id: "s1".to_string(),
+                    name: "Protected".to_string(),
+                    enabled: true,
+                    phase: StepLifecyclePhase::Iteration,
+                    use_auth: true,
+                    method: HttpMethod::Get,
+                    url: "/protected".to_string(),
+                    headers: vec![HeaderEntry {
+                        name: "Authorization".to_string(),
+                        value: "Bearer literal".to_string(),
+                        enabled: true,
+                    }],
+                    body_mode: BodyMode::None,
+                    body: None,
+                    body_file: None,
+                    timeout: None,
+                    think_time: None,
+                    extractors: Vec::new(),
+                    assertions: StepAssertionsInput::default(),
+                    on_failure: StepFailurePolicy::AbortIteration,
+                },
+                ApiStepInput {
+                    id: "s2".to_string(),
+                    name: "Public".to_string(),
+                    enabled: true,
+                    phase: StepLifecyclePhase::Iteration,
+                    use_auth: false,
+                    method: HttpMethod::Get,
+                    url: "/public".to_string(),
+                    headers: vec![HeaderEntry {
+                        name: "Authorization".to_string(),
+                        value: "Basic xyz".to_string(),
+                        enabled: true,
+                    }],
+                    body_mode: BodyMode::None,
+                    body: None,
+                    body_file: None,
+                    timeout: None,
+                    think_time: None,
+                    extractors: Vec::new(),
+                    assertions: StepAssertionsInput::default(),
+                    on_failure: StepFailurePolicy::AbortIteration,
+                },
+            ],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let (report, _) = validate_input_with_review(&seq_conflict, None);
+    let conflict_warnings: Vec<_> = report
+        .warnings
+        .iter()
+        .filter(|w| w.contains("Redundant Authorization header"))
+        .collect();
+    assert_eq!(conflict_warnings.len(), 2, "warnings: {:?}", report.warnings);
+
+    // 2. VariableOnly does NOT emit BearerHeader conflict warning
+    let mut var_only_input = seq_conflict.clone();
+    var_only_input.auth.as_mut().unwrap().injection = TokenInjection::VariableOnly;
+    let (vo_report, _) = validate_input_with_review(&var_only_input, None);
+    assert!(!vo_report
+        .warnings
+        .iter()
+        .any(|w| w.contains("Redundant Authorization header")));
+
+    // 3. Single mode warns on Authorization header with BearerHeader auth
+    let single_conflict = BenchmarkConfigInput {
+        mode: RequestMode::Single,
+        url: "https://api.example.com/v1".to_string(),
+        headers: vec![HeaderEntry {
+            name: "Authorization".to_string(),
+            value: "Bearer manual".to_string(),
+            enabled: true,
+        }],
+        auth: Some(bearer_auth),
+        ..Default::default()
+    };
+    let (s_report, _) = validate_input_with_review(&single_conflict, None);
+    assert!(s_report
+        .warnings
+        .iter()
+        .any(|w| w.contains("Redundant Authorization header")));
+
+    // 4. Template-preserving redaction across headers, form fields, JSON bodies, and vars
+    assert!(rusty_loader::scenario::is_template_only_value("{{access_token}}"));
+    assert!(rusty_loader::scenario::is_template_only_value("Bearer {{access_token}}"));
+    assert!(rusty_loader::scenario::is_template_only_value("Basic {{basic_auth}}"));
+    assert!(rusty_loader::scenario::is_template_only_value("session={{sid}}; csrf={{cid}}"));
+    assert!(!rusty_loader::scenario::is_template_only_value("Bearer sk-live-123"));
+    assert!(!rusty_loader::scenario::is_template_only_value("Bearer secret-{{tok}}"));
+    assert!(!rusty_loader::scenario::is_template_only_value("Bearer {{tok}}-secret"));
+    assert!(!rusty_loader::scenario::is_template_only_value("REPLACE_WITH_BEARER_TOKEN"));
+
+    let mut auth = base_oauth_config("https://auth.example.com/token", AuthScope::RunShared);
+    auth.headers = vec![
+        HeaderEntry {
+            name: "Authorization".to_string(),
+            value: "Bearer {{access_token}}".to_string(),
+            enabled: true,
+        },
+        HeaderEntry {
+            name: "X-API-Key".to_string(),
+            value: "Bearer secret-{{tok}}".to_string(),
+            enabled: true,
+        },
+    ];
+    auth.form_fields.push(AuthFormField {
+        key: "client_secret".to_string(),
+        value: "{{client_secret}}".to_string(),
+        sensitive: true,
+        enabled: true,
+    });
+    auth.body_mode = AuthBodyMode::RawJson;
+    auth.body = Some(
+        r#"{"client_secret":"{{client_secret}}","api_key":"real-secret-key"}"#.to_string(),
+    );
+    let red_auth = redact_auth_config(&auth);
+    assert_eq!(red_auth.headers[0].value, "Bearer {{access_token}}");
+    assert_eq!(red_auth.headers[1].value, "[REDACTED]");
+    assert_eq!(red_auth.form_fields[2].value, "[REDACTED]"); // literal secret
+    assert_eq!(red_auth.form_fields[3].value, "{{client_secret}}"); // template preserved
+    let red_body: serde_json::Value =
+        serde_json::from_str(red_auth.body.as_deref().unwrap()).unwrap();
+    assert_eq!(red_body["client_secret"], "{{client_secret}}");
+    assert_eq!(red_body["api_key"], "[REDACTED]");
 }

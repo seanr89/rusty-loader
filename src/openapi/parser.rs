@@ -6,9 +6,9 @@ use serde_json::{Map, Value};
 
 use crate::cli::HttpMethod;
 use crate::openapi::model::{
-    OpenApiCatalog, OpenApiError, OpenApiOperationSummary, OpenApiParamLocation,
-    OpenApiParamPreview, OpenApiSecurityKind, OpenApiSecuritySchemeSummary, OpenApiServerInfo,
-    OpenApiServerVariable, OpenApiWarning, MAX_OPENAPI_SPEC_BYTES,
+    OpenApiAuthCandidate, OpenApiCatalog, OpenApiError, OpenApiOperationSummary,
+    OpenApiParamLocation, OpenApiParamPreview, OpenApiSecurityKind, OpenApiSecuritySchemeSummary,
+    OpenApiServerInfo, OpenApiServerVariable, OpenApiWarning, MAX_OPENAPI_SPEC_BYTES,
 };
 use crate::openapi::resolver::{push_unique_warning, RefResolver};
 use crate::openapi::schema_gen::{
@@ -119,6 +119,7 @@ pub fn parse_openapi_str(
 
     let op_summaries: Vec<OpenApiOperationSummary> =
         operations.iter().map(|op| op.summary.clone()).collect();
+    let auth_candidates = detect_auth_candidates(&operations);
 
     let catalog = OpenApiCatalog {
         spec_version,
@@ -128,6 +129,7 @@ pub fn parse_openapi_str(
         servers,
         tags: tag_set.into_iter().collect(),
         security_schemes: security_scheme_list,
+        auth_candidates,
         operations: op_summaries,
         warnings,
     };
@@ -1010,6 +1012,53 @@ fn parse_expected_status(responses_val: Option<&Value>) -> StatusExpectation {
         sorted.sort_unstable();
         StatusExpectation::Exact { codes: sorted }
     }
+}
+
+fn detect_auth_candidates(operations: &[ParsedOperation]) -> Vec<OpenApiAuthCandidate> {
+    operations
+        .iter()
+        .filter(|op| is_auth_candidate(&op.summary))
+        .map(|op| OpenApiAuthCandidate {
+            operation_key: op.summary.key.clone(),
+            operation_id: op.summary.operation_id.clone(),
+            method: op.summary.method,
+            path: op.summary.path.clone(),
+            name: op.summary.name.clone(),
+        })
+        .collect()
+}
+
+fn is_auth_candidate(op: &OpenApiOperationSummary) -> bool {
+    if op.method != HttpMethod::Post {
+        return false;
+    }
+
+    let segments: Vec<String> = op
+        .path
+        .split('/')
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !(s.starts_with('{') && s.ends_with('}')))
+        .map(|s| s.to_ascii_lowercase())
+        .collect();
+
+    let path_match = segments.iter().any(|seg| {
+        matches!(
+            seg.as_str(),
+            "login" | "signin" | "sign-in" | "token" | "authenticate"
+        )
+    }) || segments.last().is_some_and(|seg| seg == "auth");
+
+    let op_id_match = op.operation_id.as_deref().is_some_and(|id| {
+        let lower = id.to_ascii_lowercase();
+        lower.contains("login")
+            || lower.contains("signin")
+            || lower.contains("gettoken")
+            || lower.contains("createtoken")
+            || lower.contains("issuetoken")
+            || lower.contains("authenticate")
+    });
+
+    path_match || op_id_match
 }
 
 pub(crate) fn slugify_identifier(raw: &str) -> String {
