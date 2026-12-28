@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 <!-- Add user-facing release notes for upcoming changes here (optional `<!-- next-version: X.Y.Z -->`). -->
 
+## [1.6.0] - 2026-12-28
+
+`). -->
+
+### Features
+- **auth**: Support configurable auth sources, OpenAPI auth strategy, and template-preserving redaction (#36) (`3900b52`)
+
 ## [1.5.0] - 2026-12-17
 
 `). -->
