@@ -215,6 +215,14 @@ async fn test_gui_static_assets_and_meta_header_redaction() {
     assert!(html.contains(r#"id="cfg-auth-body-mode""#));
     assert!(html.contains(r#"id="cfg-auth-test-btn""#));
     assert!(html.contains(r#"id="cfg-auth-test-result""#));
+    assert!(html.contains(r#"id="cfg-test-request-btn""#));
+    assert!(html.contains(r#"id="cfg-single-test-result""#));
+    assert!(html.contains(r#"id="studio-preflight-async-btn""#));
+    assert!(html.contains(r#"id="step-test-include-auth""#));
+    assert!(html.contains(r#"id="step-test-event-btn""#));
+    assert!(html.contains(r#"id="step-test-result""#));
+    assert!(html.contains(r#"id="studio-run-preflight-async-btn""#));
+    assert!(html.contains(r#"id="preflight-async-results""#));
     assert!(html.contains(r#"id="cfg-setup-details""#));
     assert!(html.contains(r#"id="cfg-add-setup-step-btn""#));
     assert!(html.contains(r#"id="cfg-var-chips""#));
@@ -278,6 +286,8 @@ async fn test_gui_static_assets_and_meta_header_redaction() {
     assert!(css.contains(".studio-topbar-body"));
     assert!(css.contains(".extractor-card"));
     assert!(css.contains(".dry-run-extract-chip"));
+    assert!(css.contains(".preflight-inline-result"));
+    assert!(css.contains(".badge-blocked"));
     assert!(!css.contains("https://"));
     assert!(!css.contains("http://"));
 
@@ -292,6 +302,10 @@ async fn test_gui_static_assets_and_meta_header_redaction() {
     assert!(js.contains("/api/stop"));
     assert!(js.contains("/api/presets/recent"));
     assert!(js.contains("/api/auth/test"));
+    assert!(js.contains("/api/preflight/test"));
+    assert!(js.contains("runSingleTargetTest"));
+    assert!(js.contains("runSingleStepTest"));
+    assert!(js.contains("runPreflightAsync"));
     assert!(js.contains("promoteStepToAuthProvider"));
     assert!(js.contains("removeRedundantAuthorizationHeaders"));
     assert!(js.contains("kpi-refresh-interval-ms"));
@@ -1245,4 +1259,131 @@ fn test_gui_form_validation_controller_method_contract() {
             "FormValidationController.{method}() is called in app.js but not exported in {exported_methods:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn test_interactive_preflight_endpoint_auth_preview_reuse_and_no_history_pollution() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let mock_api = MockServer::start().await;
+    let auth_hits = Arc::new(AtomicUsize::new(0));
+    let auth_hits_clone = Arc::clone(&auth_hits);
+    Mock::given(method("POST"))
+        .and(path("/oauth/token"))
+        .respond_with(move |_req: &wiremock::Request| {
+            auth_hits_clone.fetch_add(1, Ordering::SeqCst);
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": "ephemeral-preview-secret-777",
+                "expires_in": 300
+            }))
+        })
+        .mount(&mock_api)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/v1/ping"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("x-probe", "ok")
+                .set_body_json(serde_json::json!({ "ok": true })),
+        )
+        .mount(&mock_api)
+        .await;
+
+    let tmp = TempDir::new().unwrap();
+    let manager = Arc::new(RunManager::load_from_dir(tmp.path().to_path_buf()).unwrap());
+    let presets = Arc::new(PresetStore::load_from_dir(tmp.path().to_path_buf()).unwrap());
+    let bind: SocketAddr = (IpAddr::V4(Ipv4Addr::LOCALHOST), 0).into();
+
+    let handle = start_interactive_gui_server(bind, Arc::clone(&manager), presets, None, None)
+        .await
+        .expect("interactive server starts");
+    let base_url = handle.url();
+    let token = handle.session_token().to_string();
+    let client = local_http_client();
+
+    let cfg = BenchmarkConfigInput {
+        url: format!("{}/v1/ping", mock_api.uri()),
+        method: HttpMethod::Get,
+        auth: Some(AuthConfigInput {
+            enabled: true,
+            method: HttpMethod::Post,
+            url: "/oauth/token".to_string(),
+            variable_name: "access_token".to_string(),
+            injection: TokenInjection::BearerHeader,
+            scope: AuthScope::RunShared,
+            expiry: TokenExpiryPolicy::default(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+
+    // 1. Must enforce session authentication
+    let unauth_resp = client
+        .post(format!("{base_url}/api/preflight/test"))
+        .json(&serde_json::json!({
+            "config": cfg,
+            "target": { "mode": "single_event", "phase": "single_target" }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth_resp.status(), StatusCode::UNAUTHORIZED);
+
+    // 2. First authenticated call acquires token
+    let first_resp = client
+        .post(format!("{base_url}/api/preflight/test"))
+        .header("X-RL-Session", &token)
+        .json(&serde_json::json!({
+            "config": cfg,
+            "target": { "mode": "single_event", "phase": "single_target" },
+            "include_auth": true,
+            "reuse_preview_token": true
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(first_resp.status(), StatusCode::OK);
+    let first_text = first_resp.text().await.unwrap();
+    assert!(
+        !first_text.contains("ephemeral-preview-secret-777"),
+        "preflight response must redact acquired token"
+    );
+    let first_json: serde_json::Value = serde_json::from_str(&first_text).unwrap();
+    assert_eq!(first_json["completed"], true);
+    assert_eq!(first_json["reused_preview_token"], false);
+    assert_eq!(auth_hits.load(Ordering::SeqCst), 1);
+
+    // 3. Second call with reuse_preview_token=true reuses ephemeral server-side token
+    let second_resp = client
+        .post(format!("{base_url}/api/preflight/test"))
+        .header("X-RL-Session", &token)
+        .json(&serde_json::json!({
+            "config": cfg,
+            "target": { "mode": "single_event", "phase": "single_target" },
+            "include_auth": true,
+            "reuse_preview_token": true
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(second_resp.status(), StatusCode::OK);
+    let second_json: serde_json::Value = second_resp.json().await.unwrap();
+    assert_eq!(second_json["completed"], true);
+    assert_eq!(second_json["reused_preview_token"], true);
+    assert_eq!(auth_hits.load(Ordering::SeqCst), 1);
+
+    // 4. Pre-flight calls must NOT pollute run history
+    let runs_resp = client
+        .get(format!("{base_url}/api/runs"))
+        .header("X-RL-Session", &token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(runs_resp.status(), StatusCode::OK);
+    let runs: Vec<CompletedRunSummary> = runs_resp.json().await.unwrap();
+    assert!(runs.is_empty(), "preflight tests must not record run history");
+
+    manager.shutdown().await;
+    handle.shutdown().await;
 }

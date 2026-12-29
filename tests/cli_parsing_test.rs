@@ -790,3 +790,40 @@ paths:
     let dry_stdout = String::from_utf8_lossy(&dry_out.stdout);
     assert!(dry_stdout.contains("1-VU Dry-Run Trace (COMPLETED)"));
 }
+
+#[test]
+fn test_preflight_cli_flags_parsing_and_conflict() {
+    let single = Cli::try_parse_from([
+        "rusty-loader",
+        "--url",
+        "https://api.example.com/v1/ping",
+        "--test-event",
+        "single_target",
+    ])
+    .expect("--test-event should parse");
+    assert_eq!(single.test_event.as_deref(), Some("single_target"));
+    assert!(!single.preflight_async);
+
+    let async_cli = Cli::try_parse_from([
+        "rusty-loader",
+        "--url",
+        "https://api.example.com/v1/ping",
+        "--preflight-async",
+    ])
+    .expect("--preflight-async should parse");
+    assert!(async_cli.preflight_async);
+    assert!(async_cli.test_event.is_none());
+
+    let conflict = Cli::try_parse_from([
+        "rusty-loader",
+        "--url",
+        "https://api.example.com/v1/ping",
+        "--test-event",
+        "auth",
+        "--preflight-async",
+    ]);
+    assert!(
+        conflict.is_err(),
+        "--test-event and --preflight-async must conflict"
+    );
+}

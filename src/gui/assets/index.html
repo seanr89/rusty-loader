@@ -254,6 +254,13 @@
                   </div>
                 </div>
               </div>
+              <div class="single-test-action-row">
+                <button id="cfg-test-request-btn" type="button" class="btn btn-secondary btn-sm">
+                  Test Request
+                </button>
+                <span class="hint">Sends 1 pre-flight probe (with Auth if enabled) without recording run history</span>
+              </div>
+              <div id="cfg-single-test-result" class="preflight-inline-result" hidden role="status"></div>
             </div>
 
             <div class="workload-grid">
@@ -907,6 +914,7 @@
           <div class="studio-topbar-compact-actions">
             <button id="studio-validate-btn" type="button" class="btn btn-secondary btn-sm">Validate</button>
             <button id="studio-dry-run-btn" type="button" class="btn btn-secondary btn-sm">Dry-Run (1 VU)</button>
+            <button id="studio-preflight-async-btn" type="button" class="btn btn-secondary btn-sm">Test All (Async)</button>
             <button id="studio-start-btn" type="button" class="btn btn-primary btn-sm">Start Load Test</button>
             <button id="studio-topbar-toggle-btn" type="button" class="btn btn-secondary btn-sm studio-topbar-toggle-btn" aria-expanded="true" aria-controls="studio-topbar-body">
               <span class="studio-topbar-chevron" aria-hidden="true">&#9662;</span>
@@ -1300,12 +1308,21 @@
 
                   <div class="field-header-row">
                     <label for="step-url-input">Step URL or Relative Path</label>
-                    <button id="step-promote-auth-btn" type="button" class="btn btn-secondary btn-sm" title="Move this login/token step into the Auth Provider">Promote Step to Auth Provider</button>
+                    <div class="studio-actions-bar">
+                      <label class="check-toggle-label preflight-include-auth-toggle">
+                        <input id="step-test-include-auth" type="checkbox" checked>
+                        Include Auth
+                      </label>
+                      <button id="step-test-event-btn" type="button" class="btn btn-secondary btn-sm" title="Send a single pre-flight test request for this step">Test Event</button>
+                      <button id="step-promote-auth-btn" type="button" class="btn btn-secondary btn-sm" title="Move this login/token step into the Auth Provider">Promote Step to Auth Provider</button>
+                    </div>
                   </div>
                   <div class="field">
                     <span class="hint">Supports relative paths (e.g. <code>/v1/users/{{user_id}}</code>) when Base URL is set, or full URLs.</span>
                     <input id="step-url-input" type="text" class="control-input mono" placeholder="/v1/auth/login">
                   </div>
+
+                  <div id="step-test-result" class="preflight-inline-result" hidden role="status"></div>
 
                   <div id="step-var-chips" class="var-chip-bar" aria-label="Insert available variable placeholder"></div>
 
@@ -1477,6 +1494,18 @@
                     </tbody>
                   </table>
                 </div>
+
+                <div class="panel-header">
+                  <div>
+                    <h3>Async Pre-Flight Probes</h3>
+                    <p class="panel-subtitle">Concurrently verifies Auth and every configured event with bounded concurrency and redacted diagnostics</p>
+                  </div>
+                  <div class="studio-actions-bar">
+                    <span id="preflight-async-summary-badge" class="badge badge-idle">Idle</span>
+                    <button id="studio-run-preflight-async-btn" type="button" class="btn btn-secondary btn-sm">Test All Events (Async)</button>
+                  </div>
+                </div>
+                <div id="preflight-async-results" class="dry-run-trace-list"></div>
 
                 <div class="panel-header">
                   <div>

@@ -23,9 +23,12 @@ pub use config::{
     StepExtractorInput, StepFailurePolicy, StepLifecyclePhase,
 };
 pub use dry_run::{
-    execute_dry_run, render_dry_run_report, DryRunAssertionResult, DryRunExtractedVar,
-    DryRunPhase, DryRunStepTrace, DryRunTraceReport, DRY_RUN_OVERALL_TIMEOUT,
-    DRY_RUN_PREVIEW_LIMIT,
+    execute_dry_run, execute_preflight_test, render_dry_run_report, render_preflight_report,
+    resolve_cli_event_target, DryRunAssertionResult, DryRunExtractedVar, DryRunPhase,
+    DryRunStepTrace, DryRunTraceReport, PreflightEventPhase, PreflightEventStatus,
+    PreflightEventTrace, PreflightExecutionOutput, PreflightReport, PreflightTarget,
+    PreflightTestOptions, DRY_RUN_OVERALL_TIMEOUT, DRY_RUN_PREVIEW_LIMIT,
+    PREFLIGHT_MAX_CONCURRENCY, PREFLIGHT_OVERALL_TIMEOUT,
 };
 pub use extract::{
     extract_cookie_from_headers, json_value_to_string, parse_json_list_path, parse_json_path,

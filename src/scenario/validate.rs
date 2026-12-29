@@ -1167,6 +1167,30 @@ pub fn compile_single_setup(
     })
 }
 
+/// Compiles a single [`ApiStepInput`] in isolation for single-event pre-flight testing,
+/// without requiring unrelated steps in the scenario to be complete or valid.
+pub fn compile_single_step_standalone(
+    step: &ApiStepInput,
+    phase: StepLifecyclePhase,
+    step_index: usize,
+    order_number: usize,
+    base_url: Option<&str>,
+    default_headers: &[HeaderEntry],
+) -> Result<CompiledStep, ConfigError> {
+    let mut unique_origins = HashSet::new();
+    let mut sensitive_var_names = HashSet::new();
+    compile_step_entry(
+        step,
+        phase,
+        step_index,
+        order_number,
+        base_url,
+        default_headers,
+        &mut unique_origins,
+        &mut sensitive_var_names,
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn compile_step_entry(
     step: &ApiStepInput,
