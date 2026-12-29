@@ -779,6 +779,7 @@ pub struct DryRunAuthOutcome {
     pub bytes_received: usize,
     pub resolved_url: String,
     pub request_headers: HashMap<String, String>,
+    pub response_headers: HashMap<String, String>,
     pub response_body_preview: Option<String>,
     pub response_body_truncated: bool,
     pub error: Option<String>,
@@ -1188,6 +1189,7 @@ impl CompiledAuthConfig {
                             bytes_received: 0,
                             resolved_url: self.target_preview.clone(),
                             request_headers: HashMap::new(),
+                            response_headers: HashMap::new(),
                             response_body_preview: None,
                             response_body_truncated: false,
                             error: None,
@@ -1200,6 +1202,7 @@ impl CompiledAuthConfig {
                         bytes_received: 0,
                         resolved_url: self.target_preview.clone(),
                         request_headers: HashMap::new(),
+                        response_headers: HashMap::new(),
                         response_body_preview: None,
                         response_body_truncated: false,
                         error: Some(scrub_sensitive_text(&err.message, sensitive_values)),
@@ -1224,6 +1227,7 @@ impl CompiledAuthConfig {
                 bytes_received: 0,
                 resolved_url: self.target_preview.clone(),
                 request_headers: HashMap::new(),
+                response_headers: HashMap::new(),
                 response_body_preview: None,
                 response_body_truncated: false,
                 error: Some(scrub_sensitive_text(&err, sensitive_values)),
@@ -1242,6 +1246,8 @@ impl CompiledAuthConfig {
                                 if !status.is_success() {
                                     let (preview, truncated) =
                                         build_scrubbed_preview(&body_bytes, sensitive_values);
+                                    let redacted_resp_headers =
+                                        redact_and_scrub_headers(&resp_headers, sensitive_values);
                                     return DryRunAuthOutcome {
                                         token: empty_acquired_token(),
                                         status_code: Some(status.as_u16()),
@@ -1249,6 +1255,7 @@ impl CompiledAuthConfig {
                                         bytes_received: body_bytes.len(),
                                         resolved_url: scrubbed_url,
                                         request_headers: req_headers,
+                                        response_headers: redacted_resp_headers,
                                         response_body_preview: preview,
                                         response_body_truncated: truncated,
                                         error: Some(format!(
@@ -1282,6 +1289,8 @@ impl CompiledAuthConfig {
                                         if raw_token.is_empty() {
                                             let (preview, truncated) =
                                                 build_scrubbed_preview(&body_bytes, sensitive_values);
+                                            let redacted_resp_headers =
+                                                redact_and_scrub_headers(&resp_headers, sensitive_values);
                                             return DryRunAuthOutcome {
                                                 token: empty_acquired_token(),
                                                 status_code: Some(status.as_u16()),
@@ -1289,6 +1298,7 @@ impl CompiledAuthConfig {
                                                 bytes_received: body_bytes.len(),
                                                 resolved_url: scrubbed_url,
                                                 request_headers: req_headers,
+                                                response_headers: redacted_resp_headers,
                                                 response_body_preview: preview,
                                                 response_body_truncated: truncated,
                                                 error: Some(
@@ -1304,6 +1314,8 @@ impl CompiledAuthConfig {
                                             self.extract_expires_in_secs(parsed_json.as_ref());
                                         let (preview, truncated) =
                                             build_scrubbed_preview(&body_bytes, sensitive_values);
+                                        let redacted_resp_headers =
+                                            redact_and_scrub_headers(&resp_headers, sensitive_values);
 
                                         DryRunAuthOutcome {
                                             token: AcquiredToken {
@@ -1320,6 +1332,7 @@ impl CompiledAuthConfig {
                                             bytes_received: body_bytes.len(),
                                             resolved_url: scrubbed_url,
                                             request_headers: req_headers,
+                                            response_headers: redacted_resp_headers,
                                             response_body_preview: preview,
                                             response_body_truncated: truncated,
                                             error: None,
@@ -1328,6 +1341,8 @@ impl CompiledAuthConfig {
                                     Err(err) => {
                                         let (preview, truncated) =
                                             build_scrubbed_preview(&body_bytes, sensitive_values);
+                                        let redacted_resp_headers =
+                                            redact_and_scrub_headers(&resp_headers, sensitive_values);
                                         DryRunAuthOutcome {
                                             token: empty_acquired_token(),
                                             status_code: Some(status.as_u16()),
@@ -1335,6 +1350,7 @@ impl CompiledAuthConfig {
                                             bytes_received: body_bytes.len(),
                                             resolved_url: scrubbed_url,
                                             request_headers: req_headers,
+                                            response_headers: redacted_resp_headers,
                                             response_body_preview: preview,
                                             response_body_truncated: truncated,
                                             error: Some(err),
@@ -1349,6 +1365,7 @@ impl CompiledAuthConfig {
                                 bytes_received: 0,
                                 resolved_url: scrubbed_url,
                                 request_headers: req_headers,
+                                response_headers: redact_and_scrub_headers(&resp_headers, sensitive_values),
                                 response_body_preview: None,
                                 response_body_truncated: false,
                                 error: Some(err),
@@ -1362,6 +1379,7 @@ impl CompiledAuthConfig {
                         bytes_received: 0,
                         resolved_url: scrubbed_url,
                         request_headers: req_headers,
+                        response_headers: HashMap::new(),
                         response_body_preview: None,
                         response_body_truncated: false,
                         error: Some(scrub_sensitive_text(&err.to_string(), sensitive_values)),
@@ -1370,6 +1388,16 @@ impl CompiledAuthConfig {
             }
         }
     }
+}
+
+fn redact_and_scrub_headers(
+    headers: &HeaderMap,
+    sensitive_values: &[String],
+) -> HashMap<String, String> {
+    crate::config::redact_headers(headers)
+        .into_iter()
+        .map(|(k, v)| (k, scrub_sensitive_text(&v, sensitive_values)))
+        .collect()
 }
 
 fn empty_acquired_token() -> AcquiredToken {

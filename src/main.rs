@@ -35,9 +35,10 @@ use rusty_loader::reporter::{
     report_results_with_snapshots, spawn_live_progress_bar, write_export_bytes,
 };
 use rusty_loader::scenario::{
-    execute_dry_run, load_scenario_file, render_dry_run_report, render_review_report,
-    ApiStepInput, RequestMode, ScenarioConfigInput, StepAssertionsInput, StepFailurePolicy,
-    StepLifecyclePhase,
+    execute_dry_run, execute_preflight_test, load_scenario_file, render_dry_run_report,
+    render_preflight_report, render_review_report, resolve_cli_event_target, ApiStepInput,
+    PreflightTarget, PreflightTestOptions, RequestMode, ScenarioConfigInput, StepAssertionsInput,
+    StepFailurePolicy, StepLifecyclePhase,
 };
 
 fn main() -> Result<()> {
@@ -401,9 +402,41 @@ async fn run_cli_benchmark(cli: Cli, matches: ArgMatches) -> Result<()> {
             None => single_input_from_cli(&cli)?,
         };
         export_generated_scenario(export_path, &export_input)?;
-        if !cli.review && !cli.dry_run {
+        if !cli.review && !cli.dry_run && cli.test_event.is_none() && !cli.preflight_async {
             return Ok(());
         }
+    }
+
+    if let Some(ref event_selector) = cli.test_event {
+        let input = match loaded_input {
+            Some(inp) => inp,
+            None => single_input_from_cli(&cli)?,
+        };
+        let target = resolve_cli_event_target(&input, event_selector)?;
+        let output = execute_preflight_test(&input, &target, &PreflightTestOptions::default()).await?;
+        print!("{}", render_preflight_report(&output.report));
+        if !output.report.completed {
+            anyhow::bail!("pre-flight test failed");
+        }
+        return Ok(());
+    }
+
+    if cli.preflight_async {
+        let input = match loaded_input {
+            Some(inp) => inp,
+            None => single_input_from_cli(&cli)?,
+        };
+        let output = execute_preflight_test(
+            &input,
+            &PreflightTarget::AllEventsAsync,
+            &PreflightTestOptions::default(),
+        )
+        .await?;
+        print!("{}", render_preflight_report(&output.report));
+        if !output.report.completed {
+            anyhow::bail!("async pre-flight test failed");
+        }
+        return Ok(());
     }
 
     if cli.review {

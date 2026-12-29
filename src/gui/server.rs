@@ -189,6 +189,7 @@ pub async fn start_interactive_gui_server(
         session_token: Arc::new(session_token.clone()),
         dialog_dispatcher,
         initial_config,
+        preview_token_cache: Arc::new(tokio::sync::Mutex::new(None)),
     };
     let router = build_interactive_router(state);
 

@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 <!-- Add user-facing release notes for upcoming changes here (optional `<!-- next-version: X.Y.Z -->`). -->
 
+## [1.7.0] - 2026-12-29
+
+`). -->
+
+### Features
+- **preflight**: Support individual and async pre-flight test calls for all events (#40) (`127b6db`)
+
 ## [1.6.0] - 2026-12-28
 
 `). -->

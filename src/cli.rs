@@ -72,6 +72,14 @@ pub struct Cli {
     #[arg(long = "dry-run", default_value_t = false)]
     pub dry_run: bool,
 
+    /// Execute an individual pre-flight test probe for one configured event (e.g. auth, single_target, or a step ID) and exit
+    #[arg(long = "test-event", conflicts_with = "preflight_async")]
+    pub test_event: Option<String>,
+
+    /// Execute concurrent async pre-flight test probes across all configured events (including Auth) and exit
+    #[arg(long = "preflight-async", default_value_t = false)]
+    pub preflight_async: bool,
+
     /// Print the embedded CHANGELOG.md release notes and exit
     #[arg(long = "changelog", default_value_t = false)]
     pub changelog: bool,
