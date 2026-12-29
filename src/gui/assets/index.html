@@ -235,7 +235,6 @@
               <div class="target-inputs-row">
                 <div class="field field-method">
                   <label for="cfg-method">Method</label>
-                  <span class="hint" aria-hidden="true">&nbsp;</span>
                   <select id="cfg-method" name="method" class="control-input">
                     <option value="GET">GET</option>
                     <option value="POST">POST</option>
@@ -247,11 +246,11 @@
                 </div>
                 <div class="field field-url">
                   <label for="cfg-url">Target URL</label>
-                  <span id="hint-cfg-url" class="hint">Include scheme and host (HTTP or HTTPS)</span>
                   <input id="cfg-url" name="url" type="url" required class="control-input" placeholder="api.example.com/v1/ping" aria-describedby="hint-cfg-url" data-error="err-cfg-url">
                   <div id="err-cfg-url" class="error-msg">
                     <span role="img" aria-label="Error">!</span> Enter a valid HTTP or HTTPS URL.
                   </div>
+                  <span id="hint-cfg-url" class="hint">Include scheme and host (HTTP or HTTPS)</span>
                 </div>
               </div>
               <div class="single-test-action-row">
@@ -266,38 +265,38 @@
             <div class="workload-grid">
               <div class="field">
                 <label for="cfg-concurrency">Concurrency (VUs)</label>
-                <span id="hint-cfg-concurrency" class="hint">Parallel workers (&ge; 1)</span>
                 <input id="cfg-concurrency" name="concurrency" type="number" min="1" step="1" required value="50" class="control-input" aria-describedby="hint-cfg-concurrency" data-error="err-cfg-concurrency">
                 <div id="err-cfg-concurrency" class="error-msg">
                   <span role="img" aria-label="Error">!</span> Concurrency must be at least 1.
                 </div>
+                <span id="hint-cfg-concurrency" class="hint">Parallel workers (&ge; 1)</span>
               </div>
 
               <div class="field">
                 <label for="cfg-duration">Duration</label>
-                <span id="hint-cfg-duration" class="hint">e.g. 30s, 2m, 500ms</span>
                 <input id="cfg-duration" name="duration" type="text" required pattern="^\s*\d+\s*(ms|s|m|h)?\s*$" value="30s" class="control-input mono" aria-describedby="hint-cfg-duration" data-error="err-cfg-duration">
                 <div id="err-cfg-duration" class="error-msg">
                   <span role="img" aria-label="Error">!</span> Use a positive integer with unit (ms, s, m, h).
                 </div>
+                <span id="hint-cfg-duration" class="hint">e.g. 30s, 2m, 500ms</span>
               </div>
 
               <div class="field">
                 <label for="cfg-ramp-up">Ramp-Up</label>
-                <span id="hint-cfg-ramp-up" class="hint">e.g. 0s, 10s (&le; duration)</span>
                 <input id="cfg-ramp-up" name="ramp_up" type="text" required pattern="^\s*\d+\s*(ms|s|m|h)?\s*$" value="0s" class="control-input mono" aria-describedby="hint-cfg-ramp-up" data-error="err-cfg-ramp-up">
                 <div id="err-cfg-ramp-up" class="error-msg">
                   <span role="img" aria-label="Error">!</span> Use a non-negative duration &le; total duration.
                 </div>
+                <span id="hint-cfg-ramp-up" class="hint">e.g. 0s, 10s (&le; duration)</span>
               </div>
 
               <div class="field">
                 <label for="cfg-timeout">Request Timeout</label>
-                <span id="hint-cfg-timeout" class="hint">e.g. 5000ms, 5s</span>
                 <input id="cfg-timeout" name="timeout" type="text" required pattern="^\s*\d+\s*(ms|s|m|h)?\s*$" value="5000ms" class="control-input mono" aria-describedby="hint-cfg-timeout" data-error="err-cfg-timeout">
                 <div id="err-cfg-timeout" class="error-msg">
                   <span role="img" aria-label="Error">!</span> Use a positive timeout (ms, s, m, h).
                 </div>
+                <span id="hint-cfg-timeout" class="hint">e.g. 5000ms, 5s</span>
               </div>
             </div>
 
@@ -729,12 +728,12 @@
                   <th scope="col">#</th>
                   <th scope="col">Method</th>
                   <th scope="col">Target</th>
-                  <th scope="col">Reqs</th>
-                  <th scope="col">RPS</th>
-                  <th scope="col">p50</th>
-                  <th scope="col">p95</th>
-                  <th scope="col">p99</th>
-                  <th scope="col">Err / Abort</th>
+                  <th scope="col" class="col-num">Reqs</th>
+                  <th scope="col" class="col-num">RPS</th>
+                  <th scope="col" class="col-num">p50</th>
+                  <th scope="col" class="col-num">p95</th>
+                  <th scope="col" class="col-num">p99</th>
+                  <th scope="col" class="col-num">Err / Abort</th>
                 </tr>
               </thead>
               <tbody id="step-table-body">
@@ -743,12 +742,12 @@
                   <td>--</td>
                   <td>--</td>
                   <td>Waiting for sequence telemetry</td>
-                  <td>0</td>
-                  <td>0.0</td>
-                  <td>0.00 ms</td>
-                  <td>0.00 ms</td>
-                  <td>0.00 ms</td>
-                  <td>0 / 0</td>
+                  <td class="col-num">0</td>
+                  <td class="col-num">0.0</td>
+                  <td class="col-num">0.00 ms</td>
+                  <td class="col-num">0.00 ms</td>
+                  <td class="col-num">0.00 ms</td>
+                  <td class="col-num">0 / 0</td>
                 </tr>
               </tbody>
             </table>
@@ -827,16 +826,16 @@
                   <tr>
                     <th scope="col">Status Code</th>
                     <th scope="col">Reason</th>
-                    <th scope="col">Count</th>
-                    <th scope="col">Share</th>
+                    <th scope="col" class="col-num">Count</th>
+                    <th scope="col" class="col-num">Share</th>
                   </tr>
                 </thead>
                 <tbody id="status-table-body">
                   <tr>
                     <th scope="row">--</th>
                     <td>Waiting for responses</td>
-                    <td>0</td>
-                    <td>0.00%</td>
+                    <td class="col-num">0</td>
+                    <td class="col-num">0.00%</td>
                   </tr>
                 </tbody>
               </table>
@@ -854,15 +853,15 @@
                 <thead>
                   <tr>
                     <th scope="col">Category</th>
-                    <th scope="col">Count</th>
-                    <th scope="col">Share</th>
+                    <th scope="col" class="col-num">Count</th>
+                    <th scope="col" class="col-num">Share</th>
                   </tr>
                 </thead>
                 <tbody id="error-table-body">
                   <tr>
                     <th scope="row">None</th>
-                    <td>0</td>
-                    <td>0.00%</td>
+                    <td class="col-num">0</td>
+                    <td class="col-num">0.00%</td>
                   </tr>
                 </tbody>
               </table>
@@ -1041,7 +1040,7 @@
                 <div id="studio-auth-headers-list" class="headers-list"></div>
               </div>
 
-              <div class="studio-auth-body-grid">
+              <div class="grid-3">
                 <div class="field">
                   <label for="studio-auth-body-mode">Auth Body Mode</label>
                   <select id="studio-auth-body-mode" class="control-input">
@@ -1106,7 +1105,7 @@
                 </div>
               </div>
 
-              <div class="studio-auth-body-grid">
+              <div class="grid-4">
                 <div class="field">
                   <label for="studio-auth-expires-in-path">expires_in JSONPath</label>
                   <input id="studio-auth-expires-in-path" type="text" class="control-input mono" placeholder="$.expires_in">
@@ -1139,7 +1138,7 @@
               </div>
             </div>
 
-            <div id="studio-auth-source-file-wrap" class="studio-auth-body-grid" hidden>
+            <div id="studio-auth-source-file-wrap" class="studio-auth-file-grid" hidden>
               <div class="field">
                 <label for="studio-auth-file-path">Token File Path</label>
                 <div class="file-picker-row">
@@ -1165,7 +1164,7 @@
               <input id="studio-auth-env-name" type="text" class="control-input mono" placeholder="API_ACCESS_TOKEN">
             </div>
 
-            <div class="studio-auth-body-grid">
+            <div class="grid-2">
               <div class="field">
                 <label for="studio-auth-var-name">Variable Name</label>
                 <input id="studio-auth-var-name" type="text" class="control-input mono" value="access_token" placeholder="access_token">
@@ -1296,30 +1295,32 @@
                         <option value="vu_setup">Per-VU Setup (Once/VU)</option>
                       </select>
                     </div>
-                    <label class="check-toggle-label">
-                      <input id="step-use-auth-checkbox" type="checkbox" checked>
-                      Use Auth Token
-                    </label>
-                    <label class="check-toggle-label">
-                      <input id="step-enabled-checkbox" type="checkbox" checked>
-                      Enabled
-                    </label>
-                  </div>
-
-                  <div class="field-header-row">
-                    <label for="step-url-input">Step URL or Relative Path</label>
-                    <div class="studio-actions-bar">
-                      <label class="check-toggle-label preflight-include-auth-toggle">
-                        <input id="step-test-include-auth" type="checkbox" checked>
-                        Include Auth
+                    <div class="studio-step-toggles">
+                      <label class="check-toggle-label">
+                        <input id="step-use-auth-checkbox" type="checkbox" checked>
+                        Use Auth Token
                       </label>
-                      <button id="step-test-event-btn" type="button" class="btn btn-secondary btn-sm" title="Send a single pre-flight test request for this step">Test Event</button>
-                      <button id="step-promote-auth-btn" type="button" class="btn btn-secondary btn-sm" title="Move this login/token step into the Auth Provider">Promote Step to Auth Provider</button>
+                      <label class="check-toggle-label">
+                        <input id="step-enabled-checkbox" type="checkbox" checked>
+                        Enabled
+                      </label>
                     </div>
                   </div>
+
                   <div class="field">
-                    <span class="hint">Supports relative paths (e.g. <code>/v1/users/{{user_id}}</code>) when Base URL is set, or full URLs.</span>
+                    <div class="field-header-row">
+                      <label for="step-url-input">Step URL or Relative Path</label>
+                      <div class="studio-actions-bar">
+                        <label class="check-toggle-label preflight-include-auth-toggle">
+                          <input id="step-test-include-auth" type="checkbox" checked>
+                          Include Auth
+                        </label>
+                        <button id="step-test-event-btn" type="button" class="btn btn-secondary btn-sm" title="Send a single pre-flight test request for this step">Test Event</button>
+                        <button id="step-promote-auth-btn" type="button" class="btn btn-secondary btn-sm" title="Move this login/token step into the Auth Provider">Promote Step to Auth Provider</button>
+                      </div>
+                    </div>
                     <input id="step-url-input" type="text" class="control-input mono" placeholder="/v1/auth/login">
+                    <span class="hint">Supports relative paths (e.g. <code>/v1/users/{{user_id}}</code>) when Base URL is set, or full URLs.</span>
                   </div>
 
                   <div id="step-test-result" class="preflight-inline-result" hidden role="status"></div>
@@ -1398,7 +1399,7 @@
 
                     <div id="step-panel-flow" role="tabpanel" aria-labelledby="tab-step-flow" class="tabpanel" hidden>
                       <div class="tabpanel-inner">
-                        <div class="workload-grid">
+                        <div class="step-status-grid">
                           <div class="field">
                             <label for="step-status-mode">Expected HTTP Status</label>
                             <select id="step-status-mode" class="control-input">
@@ -1419,6 +1420,9 @@
                               <input id="step-status-max" type="number" min="100" max="599" value="299" class="control-input mono">
                             </div>
                           </div>
+                        </div>
+
+                        <div class="grid-3">
                           <div class="field">
                             <label for="step-on-failure">On Step Failure</label>
                             <select id="step-on-failure" class="control-input">
@@ -1597,10 +1601,10 @@
                       <th scope="col">Timestamp</th>
                       <th scope="col">Target / Preset</th>
                       <th scope="col">Load</th>
-                      <th scope="col">Reqs / Avg RPS</th>
-                      <th scope="col">p50 / p95 / p99</th>
-                      <th scope="col">Error %</th>
-                      <th scope="col">Actions</th>
+                      <th scope="col" class="col-num">Reqs / Avg RPS</th>
+                      <th scope="col" class="col-num">p50 / p95 / p99</th>
+                      <th scope="col" class="col-num">Error %</th>
+                      <th scope="col" class="col-actions">Actions</th>
                     </tr>
                   </thead>
                   <tbody id="run-history-body">
@@ -1610,10 +1614,10 @@
                       <td>--</td>
                       <td>No runs recorded yet</td>
                       <td>--</td>
-                      <td>--</td>
-                      <td>--</td>
-                      <td>--</td>
-                      <td>--</td>
+                      <td class="col-num">--</td>
+                      <td class="col-num">--</td>
+                      <td class="col-num">--</td>
+                      <td class="col-actions">--</td>
                     </tr>
                   </tbody>
                 </table>
@@ -1683,7 +1687,7 @@
                       <th scope="col">Target / Summary</th>
                       <th scope="col">Workload</th>
                       <th scope="col">Timestamp</th>
-                      <th scope="col">Actions</th>
+                      <th scope="col" class="col-actions">Actions</th>
                     </tr>
                   </thead>
                   <tbody id="history-configs-body">
@@ -1694,7 +1698,7 @@
                       <td>--</td>
                       <td>--</td>
                       <td>--</td>
-                      <td>--</td>
+                      <td class="col-actions">--</td>
                     </tr>
                   </tbody>
                 </table>
@@ -1858,7 +1862,7 @@
               <label for="openapi-base-url-input">Base URL Override</label>
               <input id="openapi-base-url-input" type="text" class="control-input mono" placeholder="api.example.com/v1">
             </div>
-            <div class="openapi-checkbox-stack">
+            <div class="openapi-checkbox-row">
               <label class="check-toggle-label">
                 <input id="openapi-include-optional" type="checkbox">
                 Include optional query &amp; header params

@@ -1033,10 +1033,12 @@
       tdTarget.textContent = step.target_preview || "--";
 
       const tdReqs = document.createElement("td");
+      tdReqs.className = "col-num";
       tdReqs.textContent = formatNumber(step.total_requests || 0);
 
       const rpsVal = isFinal ? step.requests_per_sec : step.avg_rps;
       const tdRps = document.createElement("td");
+      tdRps.className = "col-num";
       tdRps.textContent = `${Number(rpsVal || 0).toFixed(1)}`;
 
       const lat = isFinal ? step.latencies : step.window_latency_ms;
@@ -1045,19 +1047,22 @@
       const p99 = lat ? (isFinal ? lat.p99_ms : lat.p99) : 0;
 
       const tdP50 = document.createElement("td");
+      tdP50.className = "col-num";
       tdP50.textContent = formatMs(p50);
 
       const tdP95 = document.createElement("td");
+      tdP95.className = "col-num";
       tdP95.textContent = formatMs(p95);
 
       const tdP99 = document.createElement("td");
+      tdP99.className = "col-num";
       tdP99.textContent = formatMs(p99);
 
       const errs = isFinal
         ? Math.max(0, (step.total_requests || 0) - (step.successful_requests || 0) - (step.other_statuses || 0))
         : step.error_count || 0;
       const tdErrAbort = document.createElement("td");
-      tdErrAbort.className = "mono";
+      tdErrAbort.className = "mono col-num";
       tdErrAbort.textContent = `${formatNumber(errs)} / ${formatNumber(step.aborted_iterations || 0)}`;
 
       tr.append(thName, tdOrder, tdMethod, tdTarget, tdReqs, tdRps, tdP50, tdP95, tdP99, tdErrAbort);
@@ -1208,8 +1213,10 @@
       const tdReason = document.createElement("td");
       tdReason.textContent = "No responses recorded yet";
       const tdCount = document.createElement("td");
+      tdCount.className = "col-num";
       tdCount.textContent = "0";
       const tdShare = document.createElement("td");
+      tdShare.className = "col-num";
       tdShare.textContent = "0.00%";
       tr.append(th, tdReason, tdCount, tdShare);
       tbody.appendChild(tr);
@@ -1228,8 +1235,10 @@
       const tdReason = document.createElement("td");
       tdReason.textContent = reason;
       const tdCount = document.createElement("td");
+      tdCount.className = "col-num";
       tdCount.textContent = formatNumber(count);
       const tdShare = document.createElement("td");
+      tdShare.className = "col-num";
       tdShare.textContent = `${share.toFixed(2)}%`;
       tr.append(th, tdReason, tdCount, tdShare);
       tbody.appendChild(tr);
@@ -1250,8 +1259,10 @@
       th.scope = "row";
       th.textContent = "None";
       const tdCount = document.createElement("td");
+      tdCount.className = "col-num";
       tdCount.textContent = "0";
       const tdShare = document.createElement("td");
+      tdShare.className = "col-num";
       tdShare.textContent = "0.00%";
       tr.append(th, tdCount, tdShare);
       tbody.appendChild(tr);
@@ -1265,8 +1276,10 @@
       th.scope = "row";
       th.textContent = category;
       const tdCount = document.createElement("td");
+      tdCount.className = "col-num";
       tdCount.textContent = formatNumber(count);
       const tdShare = document.createElement("td");
+      tdShare.className = "col-num";
       tdShare.textContent = `${share.toFixed(2)}%`;
       tr.append(th, tdCount, tdShare);
       tbody.appendChild(tr);
@@ -2140,9 +2153,26 @@
     });
   }
 
+  function createRepeatRowHeader(variantClass, labels) {
+    const hdr = document.createElement("div");
+    hdr.className = `repeat-row-header ${variantClass}`;
+    hdr.setAttribute("aria-hidden", "true");
+    for (const text of labels) {
+      const cell = document.createElement("span");
+      cell.textContent = text;
+      hdr.appendChild(cell);
+    }
+    return hdr;
+  }
+
   function renderHeaderRows() {
     if (!els.headersList) return;
     els.headersList.replaceChildren();
+    if (state.headers.length > 0) {
+      els.headersList.appendChild(
+        createRepeatRowHeader("repeat-row-header-headers", ["", "Name", "Value", ""])
+      );
+    }
 
     state.headers.forEach((entry, idx) => {
       const row = document.createElement("div");
@@ -2222,7 +2252,10 @@
       });
 
       syncSensitiveType();
-      row.append(enabledCb, nameInput, valInput, revealBtn, removeBtn);
+      const actions = document.createElement("div");
+      actions.className = "repeat-row-actions";
+      actions.append(revealBtn, removeBtn);
+      row.append(enabledCb, nameInput, valInput, actions);
       els.headersList.appendChild(row);
     });
   }
@@ -2565,7 +2598,13 @@
   function renderAuthHeadersList(container) {
     if (!container) return;
     container.replaceChildren();
-    (state.auth.headers || []).forEach((entry, idx) => {
+    const list = state.auth.headers || [];
+    if (list.length > 0) {
+      container.appendChild(
+        createRepeatRowHeader("repeat-row-header-headers", ["", "Name", "Value", ""])
+      );
+    }
+    list.forEach((entry, idx) => {
       const row = document.createElement("div");
       row.className = "header-row";
 
@@ -2624,7 +2663,10 @@
       });
 
       syncSensitive();
-      row.append(cb, nameIn, valIn, revBtn, delBtn);
+      const actions = document.createElement("div");
+      actions.className = "repeat-row-actions";
+      actions.append(revBtn, delBtn);
+      row.append(cb, nameIn, valIn, actions);
       container.appendChild(row);
     });
   }
@@ -2632,7 +2674,13 @@
   function renderAuthFormFieldsList(container) {
     if (!container) return;
     container.replaceChildren();
-    (state.auth.form_fields || []).forEach((field, idx) => {
+    const fields = state.auth.form_fields || [];
+    if (fields.length > 0) {
+      container.appendChild(
+        createRepeatRowHeader("repeat-row-header-auth-form", ["", "Key", "Value", "Secret", ""])
+      );
+    }
+    fields.forEach((field, idx) => {
       const row = document.createElement("div");
       row.className = "auth-form-field-row";
 
@@ -2707,7 +2755,10 @@
       });
 
       syncType();
-      row.append(cb, keyIn, valIn, sensLbl, revBtn, delBtn);
+      const actions = document.createElement("div");
+      actions.className = "repeat-row-actions";
+      actions.append(revBtn, delBtn);
+      row.append(cb, keyIn, valIn, sensLbl, actions);
       container.appendChild(row);
     });
   }
@@ -3900,12 +3951,16 @@
       const tdLoad = document.createElement("td");
       tdLoad.textContent = "--";
       const tdRps = document.createElement("td");
+      tdRps.className = "col-num";
       tdRps.textContent = "--";
       const tdLat = document.createElement("td");
+      tdLat.className = "col-num";
       tdLat.textContent = "--";
       const tdErr = document.createElement("td");
+      tdErr.className = "col-num";
       tdErr.textContent = "--";
       const tdAct = document.createElement("td");
+      tdAct.className = "col-actions";
       tdAct.textContent = "--";
       tr.append(th, tdStatus, tdTime, tdTarget, tdLoad, tdRps, tdLat, tdErr, tdAct);
       els.runHistoryBody.appendChild(tr);
@@ -3989,22 +4044,23 @@
 
       const hasMetrics = run.has_stats !== false && run.phase !== "failed";
       const tdRps = document.createElement("td");
-      tdRps.className = "mono";
+      tdRps.className = "mono col-num";
       tdRps.textContent = hasMetrics
         ? `${formatNumber(run.total_requests)} · ${run.requests_per_sec.toFixed(1)}/s`
         : "No stats";
 
       const tdLat = document.createElement("td");
-      tdLat.className = "mono";
+      tdLat.className = "mono col-num";
       tdLat.textContent = hasMetrics
         ? `${run.p50_ms.toFixed(1)} / ${run.p95_ms.toFixed(1)} / ${run.p99_ms.toFixed(1)} ms`
         : "--";
 
       const tdErr = document.createElement("td");
-      tdErr.className = "mono";
+      tdErr.className = "mono col-num";
       tdErr.textContent = hasMetrics ? `${run.error_rate_pct.toFixed(2)}%` : "--";
 
       const tdActions = document.createElement("td");
+      tdActions.className = "col-actions";
       const wrap = document.createElement("div");
       wrap.className = "history-actions";
 
@@ -4452,6 +4508,7 @@
       const tdTime = document.createElement("td");
       tdTime.textContent = "--";
       const tdAct = document.createElement("td");
+      tdAct.className = "col-actions";
       tdAct.textContent = "--";
       tr.append(th, tdName, tdMode, tdTarget, tdWork, tdTime, tdAct);
       els.historyConfigsBody.appendChild(tr);
@@ -4508,6 +4565,7 @@
       tdTime.title = item.timestamp || "";
 
       const tdAct = document.createElement("td");
+      tdAct.className = "col-actions";
       const wrap = document.createElement("div");
       wrap.className = "history-actions";
 
@@ -7255,6 +7313,11 @@
     if (!els.studioDefaultHeadersList) return;
     els.studioDefaultHeadersList.replaceChildren();
     const list = state.scenario.default_headers || [];
+    if (list.length > 0) {
+      els.studioDefaultHeadersList.appendChild(
+        createRepeatRowHeader("repeat-row-header-headers", ["", "Name", "Value", ""])
+      );
+    }
     list.forEach((entry, idx) => {
       const row = document.createElement("div");
       row.className = "header-row";
@@ -7319,7 +7382,10 @@
       });
 
       syncSensitive();
-      row.append(cb, nameIn, valIn, revBtn, delBtn);
+      const actions = document.createElement("div");
+      actions.className = "repeat-row-actions";
+      actions.append(revBtn, delBtn);
+      row.append(cb, nameIn, valIn, actions);
       els.studioDefaultHeadersList.appendChild(row);
     });
   }
@@ -7328,6 +7394,11 @@
     if (!els.studioInitVarsList) return;
     els.studioInitVarsList.replaceChildren();
     const list = state.scenario.initial_variables || [];
+    if (list.length > 0) {
+      els.studioInitVarsList.appendChild(
+        createRepeatRowHeader("repeat-row-header-init-vars", ["Variable", "Initial Value", "Secret", ""])
+      );
+    }
     list.forEach((v, idx) => {
       const row = document.createElement("div");
       row.className = "studio-repeat-row init-var-row";
@@ -7392,7 +7463,10 @@
       });
 
       syncType();
-      row.append(nameIn, valIn, sensLbl, revBtn, delBtn);
+      const actions = document.createElement("div");
+      actions.className = "repeat-row-actions";
+      actions.append(revBtn, delBtn);
+      row.append(nameIn, valIn, sensLbl, actions);
       els.studioInitVarsList.appendChild(row);
     });
   }
@@ -7400,6 +7474,11 @@
   function renderStepHeaders(step) {
     if (!els.stepHeadersList) return;
     els.stepHeadersList.replaceChildren();
+    if (step.headers.length > 0) {
+      els.stepHeadersList.appendChild(
+        createRepeatRowHeader("repeat-row-header-headers", ["", "Name", "Value", ""])
+      );
+    }
     step.headers.forEach((entry, idx) => {
       const row = document.createElement("div");
       row.className = "header-row";
@@ -7469,7 +7548,10 @@
       });
 
       syncSensitive();
-      row.append(cb, nameIn, valIn, revBtn, delBtn);
+      const actions = document.createElement("div");
+      actions.className = "repeat-row-actions";
+      actions.append(revBtn, delBtn);
+      row.append(cb, nameIn, valIn, actions);
       els.stepHeadersList.appendChild(row);
     });
   }
@@ -7818,6 +7900,11 @@
     if (!els.stepJsonChecksList) return;
     els.stepJsonChecksList.replaceChildren();
     const checks = step.assertions?.json_checks || [];
+    if (checks.length > 0) {
+      els.stepJsonChecksList.appendChild(
+        createRepeatRowHeader("repeat-row-header-json-checks", ["JSON Path", "Check", "Expected Value", ""])
+      );
+    }
     checks.forEach((chk, idx) => {
       const row = document.createElement("div");
       row.className = "studio-repeat-row json-check-row";

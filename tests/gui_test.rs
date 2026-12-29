@@ -257,6 +257,7 @@ async fn test_gui_static_assets_and_meta_header_redaction() {
     assert!(html.contains(r#"id="studio-topbar-summary-title""#));
     assert!(html.contains(r#"id="studio-topbar-summary-workload""#));
     assert!(html.contains(r#"id="studio-topbar-summary-auth""#));
+    assert!(!html.contains(r#"<span class="hint" aria-hidden="true">&nbsp;</span>"#));
     assert!(!html.contains("https://"));
     assert!(!html.contains("http://"));
 
@@ -268,6 +269,13 @@ async fn test_gui_static_assets_and_meta_header_redaction() {
     assert_eq!(css_resp.status(), StatusCode::OK);
     let css = css_resp.text().await.unwrap();
     assert!(css.contains("color-scheme: light dark;"));
+    assert!(css.contains("--space-2:"));
+    assert!(css.contains("--radius-md:"));
+    assert!(css.contains("--control-height-md:"));
+    assert!(css.contains(".col-num"));
+    assert!(css.contains("text-align: end;"));
+    assert!(!css.contains("--badge-running-bg"));
+    assert!(!css.contains("auto minmax(170px, 0.9fr) 110px minmax(0, 1.8fr)"));
     assert!(css.contains(".kpi-refresh-control"));
     assert!(css.contains(".kpi-cadence-pill"));
     assert!(css.contains(".history-configs-view"));
