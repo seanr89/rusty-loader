@@ -10,7 +10,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 APP_NAME="${APP_NAME:-rusty-loader}"
-APP_DISPLAY_NAME="${APP_DISPLAY_NAME:-RustyLoader}"
+APP_DISPLAY_NAME="${APP_DISPLAY_NAME:-Rusty Loader}"
 APP_DIR="${APP_DIR:-/Applications}"
 APP_DIR="${APP_DIR/#\~/$HOME}"
 APP_DIR="${APP_DIR%/}"

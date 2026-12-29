@@ -1,5 +1,5 @@
 APP_NAME ?= rusty-loader
-APP_DISPLAY_NAME ?= RustyLoader
+APP_DISPLAY_NAME ?= Rusty Loader
 APP_DIR ?= /Applications
 BUNDLE_ID ?= com.seanr89.rusty-loader
 CODESIGN_IDENTITY ?= -
@@ -17,7 +17,7 @@ BUNDLE_ENV := \
 .PHONY: help build macos-icon macos-bundle macos-install macos-update macos-uninstall changelog-preview changelog-update changelog-test
 
 help:
-	@echo "RustyLoader (v$(VERSION)) Makefile targets:"
+	@echo "Rusty Loader (v$(VERSION)) Makefile targets:"
 	@echo ""
 	@echo "  make build              Build the release binary (cargo build --release)"
 	@echo "  make macos-icon         Generate packaging/macos/rusty-loader.icns from master icon"

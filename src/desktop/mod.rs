@@ -68,7 +68,7 @@ pub fn run_desktop_app(initial_config: Option<BenchmarkConfigInput>) -> Result<(
     }));
 
     let window = WindowBuilder::new()
-        .with_title("RustyLoader")
+        .with_title("Rusty Loader")
         .with_inner_size(LogicalSize::new(1360.0, 880.0))
         .with_min_inner_size(LogicalSize::new(1024.0, 680.0))
         .build(&event_loop)
@@ -170,19 +170,19 @@ pub fn run_desktop_app(initial_config: Option<BenchmarkConfigInput>) -> Result<(
 
 fn build_macos_menu() -> Result<Menu> {
     let quit_accel = Accelerator::new(Modifiers::META, Code::KeyQ);
-    let quit_item = MenuItem::with_id(QUIT_MENU_ID, "Quit RustyLoader", true, Some(quit_accel));
+    let quit_item = MenuItem::with_id(QUIT_MENU_ID, "Quit Rusty Loader", true, Some(quit_accel));
 
     let about_meta = AboutMetadata {
-        name: Some("RustyLoader".to_string()),
+        name: Some("Rusty Loader".to_string()),
         version: Some(APP_VERSION.to_string()),
         ..Default::default()
     };
 
     let app_menu = Submenu::with_items(
-        "RustyLoader",
+        "Rusty Loader",
         true,
         &[
-            &PredefinedMenuItem::about(Some("About RustyLoader"), Some(about_meta)),
+            &PredefinedMenuItem::about(Some("About Rusty Loader"), Some(about_meta)),
             &PredefinedMenuItem::separator(),
             &PredefinedMenuItem::services(None),
             &PredefinedMenuItem::separator(),
