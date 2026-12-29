@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 <!-- Add user-facing release notes for upcoming changes here (optional `<!-- next-version: X.Y.Z -->`). -->
 
+## [1.8.0] - 2026-12-29
+
+`). -->
+
+### Features
+- **gui**: Simplify and clean up UI with structured formatting and consistent grid alignment (#41) (`db817d8`)
+
+### Maintenance
+- Merge remote-tracking branch 'origin/main' into feat/ui-grid-layout-cleanup (`809b666`)
+
 ## [1.7.0] - 2026-12-29
 
 `). -->
