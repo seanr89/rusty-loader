@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::oneshot;
 
-use crate::auth::{execute_auth_test, AuthConfigInput};
+use crate::auth::{execute_auth_test, AcquiredToken, AuthConfigInput};
 use crate::changelog::{about_payload, changelog_payload, APP_VERSION};
 use crate::cli::parse_timeout;
 use crate::config::{
@@ -38,7 +38,10 @@ use crate::openapi::{
 use crate::os::OsLimits;
 use crate::presets::{format_cli_command, PresetStore, PresetUpsertRequest};
 use crate::reporter::{write_export_bytes, ExportFormat};
-use crate::scenario::{execute_dry_run, load_scenario_file, ScenarioReviewReport};
+use crate::scenario::{
+    execute_dry_run, execute_preflight_test, load_scenario_file, PreflightTarget,
+    PreflightTestOptions, ScenarioReviewReport,
+};
 
 const SESSION_HEADER: &str = "x-rl-session";
 const SESSION_COOKIE_NAME: &str = "rl_session";
@@ -68,6 +71,20 @@ pub enum NativeDialogRequest {
 /// Callback dispatching [`NativeDialogRequest`] onto the native UI event loop.
 pub type DialogDispatcher = Arc<dyn Fn(NativeDialogRequest) -> bool + Send + Sync>;
 
+/// Ephemeral in-memory preview token cache entry (never persisted or exposed to clients).
+#[derive(Clone)]
+pub struct PreviewTokenEntry {
+    pub fingerprint: String,
+    pub token: AcquiredToken,
+    pub cached_at: std::time::Instant,
+}
+
+/// Shared ephemeral preview token cache stored in [`InteractiveState`].
+pub type PreviewTokenCache = Arc<tokio::sync::Mutex<Option<PreviewTokenEntry>>>;
+
+/// Default maximum lifetime for an in-memory ephemeral preview token when no explicit TTL exists.
+const PREVIEW_TOKEN_FALLBACK_TTL: Duration = Duration::from_secs(300);
+
 /// Shared Axum state for the interactive desktop and `--ui-serve` workbench.
 #[derive(Clone)]
 pub struct InteractiveState {
@@ -76,6 +93,7 @@ pub struct InteractiveState {
     pub session_token: Arc<String>,
     pub dialog_dispatcher: Option<DialogDispatcher>,
     pub initial_config: Option<BenchmarkConfigInput>,
+    pub preview_token_cache: PreviewTokenCache,
 }
 
 /// Generates a 256-bit cryptographically random hex session token.
@@ -229,11 +247,24 @@ struct GenerateOpenApiResponse {
     warnings: Vec<OpenApiWarning>,
 }
 
+#[derive(Debug, Deserialize)]
+struct PreflightTestRequest {
+    config: BenchmarkConfigInput,
+    target: PreflightTarget,
+    #[serde(default = "default_true_flag")]
+    include_auth: bool,
+    #[serde(default)]
+    reuse_preview_token: bool,
+    #[serde(default)]
+    seed_vars: std::collections::HashMap<String, String>,
+}
+
 /// Builds the Axum [`Router`] for the interactive desktop / web configuration & telemetry UI.
 pub fn build_interactive_router(state: InteractiveState) -> Router {
     let protected = Router::new()
         .route("/api/runs/validate", post(post_validate_run))
         .route("/api/auth/test", post(post_test_auth))
+        .route("/api/preflight/test", post(post_preflight_test))
         .route("/api/scenarios/dry-run", post(post_dry_run_scenario))
         .route("/api/runs", get(get_runs).post(post_start_run).delete(delete_all_runs))
         .route("/api/runs/{id}", get(get_run_detail).delete(delete_run))
@@ -504,6 +535,73 @@ async fn post_test_auth(Json(payload): Json<serde_json::Value>) -> Response {
     .await;
 
     Json(result).into_response()
+}
+
+fn auth_config_fingerprint(input: &BenchmarkConfigInput) -> Option<String> {
+    let auth = input
+        .auth
+        .as_ref()
+        .or_else(|| input.scenario.as_ref().and_then(|s| s.auth.as_ref()))
+        .filter(|a| a.enabled)?;
+    let base = input
+        .scenario
+        .as_ref()
+        .and_then(|s| s.base_url.as_deref())
+        .unwrap_or(&input.url);
+    serde_json::to_string(&(auth, base)).ok()
+}
+
+fn is_preview_token_valid(entry: &PreviewTokenEntry) -> bool {
+    if let Some(exp) = entry.token.expires_at {
+        return std::time::Instant::now() < exp;
+    }
+    entry.cached_at.elapsed() < PREVIEW_TOKEN_FALLBACK_TTL
+}
+
+async fn post_preflight_test(
+    State(state): State<InteractiveState>,
+    Json(req): Json<PreflightTestRequest>,
+) -> Response {
+    let fingerprint = auth_config_fingerprint(&req.config);
+    let cached_token = if req.reuse_preview_token && req.include_auth {
+        if let Some(ref fp) = fingerprint {
+            let guard = state.preview_token_cache.lock().await;
+            guard
+                .as_ref()
+                .filter(|entry| entry.fingerprint == *fp && is_preview_token_valid(entry))
+                .map(|entry| entry.token.clone())
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let options = PreflightTestOptions {
+        include_auth: req.include_auth,
+        seed_vars: req.seed_vars,
+        cached_token,
+        ..PreflightTestOptions::default()
+    };
+
+    match execute_preflight_test(&req.config, &req.target, &options).await {
+        Ok(output) => {
+            if let (Some(fp), Some(token)) = (fingerprint, output.acquired_token) {
+                let mut guard = state.preview_token_cache.lock().await;
+                *guard = Some(PreviewTokenEntry {
+                    fingerprint: fp,
+                    token,
+                    cached_at: std::time::Instant::now(),
+                });
+            }
+            Json(output.report).into_response()
+        }
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
 }
 
 async fn post_dry_run_scenario(Json(input): Json<BenchmarkConfigInput>) -> Response {

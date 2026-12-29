@@ -1541,3 +1541,317 @@ fn test_bearer_header_conflict_warnings_and_template_preserving_redaction() {
     assert_eq!(red_body["client_secret"], "{{client_secret}}");
     assert_eq!(red_body["api_key"], "[REDACTED]");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_preflight_single_event_and_seed_vars_with_incomplete_downstream_step() {
+    use rusty_loader::scenario::{
+        execute_preflight_test, render_preflight_report, PreflightEventPhase, PreflightEventStatus,
+        PreflightTarget, PreflightTestOptions,
+    };
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/oauth/token"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("set-cookie", "sid=super-secret-cookie")
+                .set_body_json(json!({
+                    "access_token": "tok-preflight-secret-999",
+                    "expires_in": 300
+                })),
+        )
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/v1/items/42"))
+        .and(header("authorization", "Bearer tok-preflight-secret-999"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("x-request-id", "req-abc")
+                .insert_header("set-cookie", "session=resp-secret-cookie")
+                .set_body_json(json!({
+                    "id": 42,
+                    "echo_secret": "seed-secret-value-xyz",
+                    "echo_token": "tok-preflight-secret-999"
+                })),
+        )
+        .mount(&server)
+        .await;
+
+    let input = BenchmarkConfigInput {
+        mode: RequestMode::Sequence,
+        auth: Some(AuthConfigInput {
+            enabled: true,
+            source: AuthSource::HttpEndpoint,
+            method: HttpMethod::Post,
+            url: "/oauth/token".to_string(),
+            variable_name: "access_token".to_string(),
+            injection: TokenInjection::BearerHeader,
+            scope: AuthScope::RunShared,
+            ..Default::default()
+        }),
+        scenario: Some(ScenarioConfigInput {
+            base_url: Some(server.uri()),
+            steps: vec![
+                ApiStepInput {
+                    id: "fetch_item".to_string(),
+                    name: "Fetch Item".to_string(),
+                    enabled: true,
+                    phase: StepLifecyclePhase::Iteration,
+                    use_auth: true,
+                    method: HttpMethod::Get,
+                    url: "/v1/items/{{seed_id}}".to_string(),
+                    headers: Vec::new(),
+                    body_mode: BodyMode::None,
+                    body: None,
+                    body_file: None,
+                    timeout: None,
+                    think_time: None,
+                    extractors: Vec::new(),
+                    assertions: StepAssertionsInput::default(),
+                    on_failure: StepFailurePolicy::AbortIteration,
+                },
+                // Intentionally incomplete downstream step (empty URL)
+                ApiStepInput {
+                    id: "incomplete_downstream".to_string(),
+                    name: "Incomplete Downstream".to_string(),
+                    enabled: true,
+                    phase: StepLifecyclePhase::Iteration,
+                    use_auth: true,
+                    method: HttpMethod::Post,
+                    url: String::new(),
+                    headers: Vec::new(),
+                    body_mode: BodyMode::None,
+                    body: None,
+                    body_file: None,
+                    timeout: None,
+                    think_time: None,
+                    extractors: Vec::new(),
+                    assertions: StepAssertionsInput::default(),
+                    on_failure: StepFailurePolicy::AbortIteration,
+                },
+            ],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+
+    let mut seed_vars = std::collections::HashMap::new();
+    seed_vars.insert("seed_id".to_string(), "42".to_string());
+    seed_vars.insert("api_secret".to_string(), "seed-secret-value-xyz".to_string());
+
+    let out = execute_preflight_test(
+        &input,
+        &PreflightTarget::SingleEvent {
+            phase: PreflightEventPhase::Iteration,
+            step_id: Some("fetch_item".to_string()),
+        },
+        &PreflightTestOptions {
+            include_auth: true,
+            seed_vars,
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("single-event preflight should succeed despite incomplete downstream step");
+
+    assert!(out.report.completed);
+    assert_eq!(out.report.passed_count, 2); // Auth + fetch_item
+    assert_eq!(out.report.failed_count, 0);
+    assert_eq!(out.report.events.len(), 2);
+    assert_eq!(out.report.events[0].status, PreflightEventStatus::Passed);
+    assert_eq!(out.report.events[1].status, PreflightEventStatus::Passed);
+    assert_eq!(out.report.events[1].trace.status_code, Some(200));
+    assert_eq!(
+        out.report.events[1]
+            .trace
+            .response_headers
+            .get("x-request-id")
+            .map(String::as_str),
+        Some("req-abc")
+    );
+    assert_eq!(
+        out.report.events[1]
+            .trace
+            .response_headers
+            .get("set-cookie")
+            .map(String::as_str),
+        Some("[REDACTED]")
+    );
+
+    // Strict redaction across serialized JSON and CLI table output
+    let serialized = serde_json::to_string(&out.report).unwrap();
+    let rendered = render_preflight_report(&out.report);
+    for secret in [
+        "tok-preflight-secret-999",
+        "seed-secret-value-xyz",
+        "super-secret-cookie",
+        "resp-secret-cookie",
+    ] {
+        assert!(!serialized.contains(secret), "JSON leaked secret: {secret}");
+        assert!(!rendered.contains(secret), "CLI table leaked secret: {secret}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_preflight_all_events_async_run_shared_per_vu_and_auth_failure_blocking() {
+    use rusty_loader::scenario::{
+        execute_preflight_test, PreflightEventStatus, PreflightTarget, PreflightTestOptions,
+    };
+
+    let server = MockServer::start().await;
+    let auth_hits = Arc::new(AtomicUsize::new(0));
+    let auth_hits_clone = Arc::clone(&auth_hits);
+    Mock::given(method("POST"))
+        .and(path("/oauth/token"))
+        .respond_with(move |_req: &wiremock::Request| {
+            let n = auth_hits_clone.fetch_add(1, Ordering::SeqCst) + 1;
+            ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": format!("tok-vu-{n}")
+            }))
+        })
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/v1/setup"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("setup-ok"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/protected"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("protected-ok"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/public"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("public-ok"))
+        .mount(&server)
+        .await;
+
+    let make_input = |scope: AuthScope, auth_url: &str| BenchmarkConfigInput {
+        mode: RequestMode::Sequence,
+        auth: Some(AuthConfigInput {
+            enabled: true,
+            source: AuthSource::HttpEndpoint,
+            method: HttpMethod::Post,
+            url: auth_url.to_string(),
+            variable_name: "access_token".to_string(),
+            injection: TokenInjection::BearerHeader,
+            scope,
+            ..Default::default()
+        }),
+        setup_steps: vec![ApiStepInput {
+            id: "setup_1".to_string(),
+            name: "Seed Setup".to_string(),
+            enabled: true,
+            phase: StepLifecyclePhase::RunSetup,
+            use_auth: true,
+            method: HttpMethod::Get,
+            url: "/v1/setup".to_string(),
+            headers: Vec::new(),
+            body_mode: BodyMode::None,
+            body: None,
+            body_file: None,
+            timeout: None,
+            think_time: None,
+            extractors: Vec::new(),
+            assertions: StepAssertionsInput::default(),
+            on_failure: StepFailurePolicy::AbortIteration,
+        }],
+        scenario: Some(ScenarioConfigInput {
+            base_url: Some(server.uri()),
+            steps: vec![
+                ApiStepInput {
+                    id: "iter_auth".to_string(),
+                    name: "Protected Step".to_string(),
+                    enabled: true,
+                    phase: StepLifecyclePhase::Iteration,
+                    use_auth: true,
+                    method: HttpMethod::Get,
+                    url: "/v1/protected".to_string(),
+                    headers: Vec::new(),
+                    body_mode: BodyMode::None,
+                    body: None,
+                    body_file: None,
+                    timeout: None,
+                    think_time: None,
+                    extractors: Vec::new(),
+                    assertions: StepAssertionsInput::default(),
+                    on_failure: StepFailurePolicy::AbortIteration,
+                },
+                ApiStepInput {
+                    id: "iter_public".to_string(),
+                    name: "Public Step".to_string(),
+                    enabled: true,
+                    phase: StepLifecyclePhase::Iteration,
+                    use_auth: false,
+                    method: HttpMethod::Get,
+                    url: "/v1/public".to_string(),
+                    headers: Vec::new(),
+                    body_mode: BodyMode::None,
+                    body: None,
+                    body_file: None,
+                    timeout: None,
+                    think_time: None,
+                    extractors: Vec::new(),
+                    assertions: StepAssertionsInput::default(),
+                    on_failure: StepFailurePolicy::AbortIteration,
+                },
+            ],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+
+    // 1. RunShared: auth acquired once, shared across all probes
+    let shared_out = execute_preflight_test(
+        &make_input(AuthScope::RunShared, "/oauth/token"),
+        &PreflightTarget::AllEventsAsync,
+        &PreflightTestOptions::default(),
+    )
+    .await
+    .expect("RunShared async preflight");
+    assert!(shared_out.report.completed);
+    assert_eq!(shared_out.report.passed_count, 4); // auth + setup_1 + iter_auth + iter_public
+    assert_eq!(shared_out.report.failed_count, 0);
+    assert_eq!(shared_out.report.skipped_count, 0);
+    assert_eq!(auth_hits.load(Ordering::SeqCst), 1);
+
+    // 2. PerVu: auth acquired once for VU #0 + once per use_auth=true probe (2 probes) = 3 total
+    auth_hits.store(0, Ordering::SeqCst);
+    let per_vu_out = execute_preflight_test(
+        &make_input(AuthScope::PerVu, "/oauth/token"),
+        &PreflightTarget::AllEventsAsync,
+        &PreflightTestOptions::default(),
+    )
+    .await
+    .expect("PerVu async preflight");
+    assert!(per_vu_out.report.completed);
+    assert_eq!(per_vu_out.report.passed_count, 4);
+    assert_eq!(auth_hits.load(Ordering::SeqCst), 3);
+
+    // 3. Auth failure blocks use_auth=true events, while use_auth=false still passes
+    Mock::given(method("POST"))
+        .and(path("/oauth/fail"))
+        .respond_with(ResponseTemplate::new(401).set_body_string("invalid_client"))
+        .mount(&server)
+        .await;
+
+    let fail_out = execute_preflight_test(
+        &make_input(AuthScope::RunShared, "/oauth/fail"),
+        &PreflightTarget::AllEventsAsync,
+        &PreflightTestOptions::default(),
+    )
+    .await
+    .expect("failing auth async preflight");
+    assert!(!fail_out.report.completed);
+    assert_eq!(fail_out.report.failed_count, 1); // auth failed
+    assert_eq!(fail_out.report.skipped_count, 2); // setup_1 + iter_auth blocked
+    assert_eq!(fail_out.report.passed_count, 1); // iter_public still ran & passed
+    assert_eq!(fail_out.report.events[0].status, PreflightEventStatus::Failed);
+    assert_eq!(fail_out.report.events[1].status, PreflightEventStatus::Blocked);
+    assert_eq!(fail_out.report.events[2].status, PreflightEventStatus::Blocked);
+    assert_eq!(fail_out.report.events[3].status, PreflightEventStatus::Passed);
+}

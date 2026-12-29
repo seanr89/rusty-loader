@@ -141,6 +141,10 @@
     studioReview: null,
     dryRunReport: null,
     dryRunBusy: false,
+    preflightBusy: false,
+    singleTargetTestReport: null,
+    stepTestReports: {},
+    preflightAsyncReport: null,
     runs: [],
     compareIds: [],
     historyTab: "runs",
@@ -262,6 +266,8 @@
     configForm: document.getElementById("config-form"),
     cfgMethod: document.getElementById("cfg-method"),
     cfgUrl: document.getElementById("cfg-url"),
+    cfgTestRequestBtn: document.getElementById("cfg-test-request-btn"),
+    cfgSingleTestResult: document.getElementById("cfg-single-test-result"),
     cfgConcurrency: document.getElementById("cfg-concurrency"),
     cfgDuration: document.getElementById("cfg-duration"),
     cfgRampUp: document.getElementById("cfg-ramp-up"),
@@ -426,6 +432,7 @@
     studioTimeout: document.getElementById("studio-timeout"),
     studioValidateBtn: document.getElementById("studio-validate-btn"),
     studioDryRunBtn: document.getElementById("studio-dry-run-btn"),
+    studioPreflightAsyncBtn: document.getElementById("studio-preflight-async-btn"),
     studioStartBtn: document.getElementById("studio-start-btn"),
     studioAddDefaultHeaderBtn: document.getElementById("studio-add-default-header-btn"),
     studioDefaultHeadersList: document.getElementById("studio-default-headers-list"),
@@ -452,6 +459,9 @@
     stepUseAuthCheckbox: document.getElementById("step-use-auth-checkbox"),
     stepEnabledCheckbox: document.getElementById("step-enabled-checkbox"),
     stepUrlInput: document.getElementById("step-url-input"),
+    stepTestIncludeAuth: document.getElementById("step-test-include-auth"),
+    stepTestEventBtn: document.getElementById("step-test-event-btn"),
+    stepTestResult: document.getElementById("step-test-result"),
     stepPromoteAuthBtn: document.getElementById("step-promote-auth-btn"),
     stepVarChips: document.getElementById("step-var-chips"),
     stepSubTablist: document.getElementById("step-sub-tablist"),
@@ -495,6 +505,9 @@
     studioCliPreview: document.getElementById("studio-cli-preview"),
     studioReviewAlerts: document.getElementById("studio-review-alerts"),
     studioReviewTableBody: document.getElementById("studio-review-table-body"),
+    preflightAsyncSummaryBadge: document.getElementById("preflight-async-summary-badge"),
+    studioRunPreflightAsyncBtn: document.getElementById("studio-run-preflight-async-btn"),
+    preflightAsyncResults: document.getElementById("preflight-async-results"),
     dryRunSummaryBadge: document.getElementById("dry-run-summary-badge"),
     studioRunDryRunBtn: document.getElementById("studio-run-dry-run-btn"),
     dryRunTraceList: document.getElementById("dry-run-trace-list"),
@@ -6277,6 +6290,8 @@
     }
     state.studioReview = null;
     state.dryRunReport = null;
+    state.stepTestReports = {};
+    state.preflightAsyncReport = null;
     renderStudioAll();
     renderSidebarSequenceSummary();
   }
@@ -6868,6 +6883,21 @@
       policyPill.textContent = step.on_failure === "continue" ? "continue" : "abort";
       badgesEl.appendChild(policyPill);
 
+      const lastTest = state.stepTestReports?.[step.id];
+      if (lastTest && Array.isArray(lastTest.events) && lastTest.events.length > 0) {
+        const lastEv = lastTest.events[lastTest.events.length - 1];
+        const testPill = document.createElement("span");
+        const isPass = lastEv.status === "passed";
+        const isBlocked = lastEv.status === "blocked" || lastEv.status === "skipped";
+        testPill.className = `flow-pill mono ${isPass ? "flow-pill-out" : "flow-pill-err"}`;
+        testPill.textContent = isPass
+          ? `Test ${lastEv.status_code ?? "OK"}`
+          : isBlocked
+            ? "Test BLOCKED"
+            : `Test ${lastEv.status_code ?? "FAIL"}`;
+        badgesEl.appendChild(testPill);
+      }
+
       for (const v of flow.consumes.slice(0, 3)) {
         const pill = document.createElement("span");
         const isErr = flow.unresolved.includes(v);
@@ -6980,6 +7010,25 @@
     const actGroup = document.createElement("div");
     actGroup.className = "pipeline-btn-group";
 
+    const testBtn = document.createElement("button");
+    testBtn.type = "button";
+    testBtn.className = "btn btn-secondary btn-sm";
+    testBtn.dataset.action = "test-step";
+    testBtn.textContent = "Test";
+    testBtn.title = "Run single-event pre-flight test for this step";
+    testBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const list = findStepContainer(li.dataset.stepId);
+      const target = list?.find((s) => s.id === li.dataset.stepId);
+      if (!target) return;
+      state.selectedStepId = target.id;
+      renderPipelineCards();
+      renderStepEditor();
+      setStudioTab("edit");
+      const includeAuth = els.stepTestIncludeAuth ? els.stepTestIncludeAuth.checked : true;
+      runSingleStepTest(target, includeAuth);
+    });
+
     const dupBtn = document.createElement("button");
     dupBtn.type = "button";
     dupBtn.className = "btn btn-secondary btn-sm";
@@ -7025,7 +7074,7 @@
       renderSingleSetupSteps();
       renderSidebarSequenceSummary();
     });
-    actGroup.append(dupBtn, delBtn);
+    actGroup.append(testBtn, dupBtn, delBtn);
     ctrlRow.append(moveGroup, actGroup);
 
     card.append(top, targetEl, badgesEl, ctrlRow);
@@ -7870,6 +7919,7 @@
     renderStepExtractors(step);
     syncStepStatusFields(step);
     renderStepJsonChecks(step);
+    renderSelectedStepTestResult();
   }
 
   function renderStudioAll() {
@@ -7881,6 +7931,7 @@
     renderStepEditor();
     renderReviewPanel();
     renderDryRunTraces();
+    renderPreflightAsyncResults();
     syncStudioTopbarSummary();
   }
 
@@ -8289,6 +8340,345 @@
       }
 
       els.dryRunTraceList.appendChild(card);
+    }
+  }
+
+  function buildPreflightEventCard(ev, allowExtractChips = true) {
+    const status = ev.status || (ev.passed ? "passed" : "failed");
+    const isPass = status === "passed";
+    const isBlocked = status === "blocked" || status === "skipped";
+    const card = document.createElement("article");
+    card.className = `trace-card ${isPass ? "is-pass" : isBlocked ? "is-blocked" : "is-fail"}`;
+
+    const head = document.createElement("div");
+    head.className = "trace-card-head";
+    const titleCluster = document.createElement("div");
+    titleCluster.className = "pipeline-title-cluster";
+    const phaseMeta = phaseDisplayMeta(ev.phase || "iteration");
+    const phasePill = document.createElement("span");
+    phasePill.className = `phase-badge ${phaseMeta.className}`;
+    phasePill.textContent = ev.phase === "single_target" ? "TARGET" : phaseMeta.label;
+    const title = document.createElement("strong");
+    title.textContent = `#${ev.order_number} ${ev.step_name} (${ev.method})`;
+    titleCluster.append(phasePill, title);
+
+    const badge = document.createElement("span");
+    badge.className = `badge ${isPass ? "badge-running" : isBlocked ? "badge-blocked" : "badge-failed"}`;
+    if (isPass) {
+      badge.textContent = ev.status_code ? `HTTP ${ev.status_code} PASS` : "PASS";
+    } else if (isBlocked) {
+      badge.textContent = status.toUpperCase();
+    } else {
+      badge.textContent = ev.status_code ? `HTTP ${ev.status_code} FAIL` : "FAIL";
+    }
+    head.append(titleCluster, badge);
+
+    const metaLine = document.createElement("div");
+    metaLine.className = "trace-meta-line mono";
+    metaLine.textContent = `${ev.resolved_url || "--"} | ${(ev.latency_ms || 0).toFixed(2)} ms | ${formatBytes(ev.bytes_received || 0)}`;
+    card.append(head, metaLine);
+
+    if (ev.error) {
+      const errBox = document.createElement("div");
+      errBox.className = "notice-banner notice-error";
+      errBox.textContent = ev.error;
+      card.appendChild(errBox);
+    }
+
+    if (Array.isArray(ev.assertions) && ev.assertions.length > 0) {
+      const row = document.createElement("div");
+      row.className = "pipeline-badges-row";
+      for (const a of ev.assertions) {
+        const pill = document.createElement("span");
+        pill.className = `flow-pill ${a.passed ? "flow-pill-out" : "flow-pill-err"}`;
+        pill.textContent = `${a.passed ? "✓" : "✗"} ${a.description}`;
+        if (a.detail) pill.title = a.detail;
+        row.appendChild(pill);
+      }
+      card.appendChild(row);
+    }
+
+    if (Array.isArray(ev.extracted) && ev.extracted.length > 0) {
+      const row = document.createElement("div");
+      row.className = "pipeline-badges-row";
+      for (const ex of ev.extracted) {
+        const pill = document.createElement("span");
+        pill.className = `flow-pill mono ${ex.found ? "flow-pill-in" : "flow-pill-err"}`;
+        pill.textContent = ex.found ? `${ex.name}=${ex.value}` : `${ex.name}: MISSING`;
+        row.appendChild(pill);
+      }
+      card.appendChild(row);
+    }
+
+    const reqHdrEntries = ev.request_headers ? Object.entries(ev.request_headers) : [];
+    const respHdrEntries = ev.response_headers ? Object.entries(ev.response_headers) : [];
+    if (reqHdrEntries.length > 0 || respHdrEntries.length > 0) {
+      const det = document.createElement("details");
+      det.className = "auto-export-details";
+      const sum = document.createElement("summary");
+      sum.textContent = `Redacted Headers (${reqHdrEntries.length} req / ${respHdrEntries.length} resp)`;
+      const dl = document.createElement("dl");
+      dl.className = "preflight-headers-list mono";
+      for (const [k, v] of reqHdrEntries) {
+        const dt = document.createElement("dt");
+        dt.textContent = `Req: ${k}`;
+        const dd = document.createElement("dd");
+        dd.textContent = String(v);
+        dl.append(dt, dd);
+      }
+      for (const [k, v] of respHdrEntries) {
+        const dt = document.createElement("dt");
+        dt.textContent = `Resp: ${k}`;
+        const dd = document.createElement("dd");
+        dd.textContent = String(v);
+        dl.append(dt, dd);
+      }
+      det.append(sum, dl);
+      card.appendChild(det);
+    }
+
+    if (ev.response_body_preview) {
+      if (allowExtractChips) {
+        let jsonFields = [];
+        try {
+          const parsedBody = JSON.parse(ev.response_body_preview);
+          jsonFields = collectDryRunJsonFields(parsedBody);
+        } catch (_) {}
+        if (jsonFields.length > 0) {
+          const extractBar = document.createElement("div");
+          extractBar.className = "dry-run-extract-bar";
+          const lbl = document.createElement("span");
+          lbl.className = "var-chip-label";
+          lbl.textContent = "+ Extract Field:";
+          extractBar.appendChild(lbl);
+          for (const fieldInfo of jsonFields.slice(0, 8)) {
+            const chip = document.createElement("button");
+            chip.type = "button";
+            chip.className = "dry-run-extract-chip";
+            chip.textContent = `+ Extract Field ${fieldInfo.path}`;
+            chip.title = `Extract ${fieldInfo.path} as {{${fieldInfo.varName}}}`;
+            chip.addEventListener("click", () => applyDryRunFieldExtraction(ev, fieldInfo));
+            extractBar.appendChild(chip);
+          }
+          card.appendChild(extractBar);
+        }
+      }
+
+      const det = document.createElement("details");
+      det.className = "auto-export-details";
+      const sum = document.createElement("summary");
+      sum.textContent = `Response Body Preview${ev.response_body_truncated ? " (truncated at 4 KB)" : ""}`;
+      const pre = document.createElement("pre");
+      pre.className = "trace-preview-pre mono";
+      pre.textContent = ev.response_body_preview;
+      det.append(sum, pre);
+      card.appendChild(det);
+    }
+
+    return card;
+  }
+
+  function renderSingleTargetTestResult() {
+    if (!els.cfgSingleTestResult) return;
+    const report = state.singleTargetTestReport;
+    els.cfgSingleTestResult.replaceChildren();
+    if (!report) {
+      els.cfgSingleTestResult.hidden = true;
+      return;
+    }
+    els.cfgSingleTestResult.hidden = false;
+    if (report.busy) {
+      const msg = document.createElement("div");
+      msg.className = "notice-banner";
+      msg.textContent = "Sending pre-flight test request...";
+      els.cfgSingleTestResult.appendChild(msg);
+      return;
+    }
+    if (report.error && !Array.isArray(report.events)) {
+      const err = document.createElement("div");
+      err.className = "notice-banner notice-error";
+      err.textContent = report.error;
+      els.cfgSingleTestResult.appendChild(err);
+      return;
+    }
+    for (const ev of report.events || []) {
+      els.cfgSingleTestResult.appendChild(buildPreflightEventCard(ev, false));
+    }
+  }
+
+  function renderSelectedStepTestResult() {
+    if (!els.stepTestResult) return;
+    const step = getSelectedStep();
+    els.stepTestResult.replaceChildren();
+    if (!step) {
+      els.stepTestResult.hidden = true;
+      return;
+    }
+    const report = state.stepTestReports?.[step.id];
+    if (!report) {
+      els.stepTestResult.hidden = true;
+      return;
+    }
+    els.stepTestResult.hidden = false;
+    if (report.busy) {
+      const msg = document.createElement("div");
+      msg.className = "notice-banner";
+      msg.textContent = `Testing "${step.name || step.id}"...`;
+      els.stepTestResult.appendChild(msg);
+      return;
+    }
+    if (report.error && !Array.isArray(report.events)) {
+      const err = document.createElement("div");
+      err.className = "notice-banner notice-error";
+      err.textContent = report.error;
+      els.stepTestResult.appendChild(err);
+      return;
+    }
+    for (const ev of report.events || []) {
+      els.stepTestResult.appendChild(buildPreflightEventCard(ev, true));
+    }
+  }
+
+  function renderPreflightAsyncResults() {
+    if (!els.preflightAsyncResults || !els.preflightAsyncSummaryBadge) return;
+    const report = state.preflightAsyncReport;
+    els.preflightAsyncResults.replaceChildren();
+    els.preflightAsyncSummaryBadge.className = "badge";
+
+    if (!report) {
+      els.preflightAsyncSummaryBadge.textContent = state.preflightBusy ? "Running..." : "Idle";
+      els.preflightAsyncSummaryBadge.classList.add(state.preflightBusy ? "badge-ramping" : "badge-idle");
+      return;
+    }
+    if (report.error && !Array.isArray(report.events)) {
+      els.preflightAsyncSummaryBadge.textContent = "Error";
+      els.preflightAsyncSummaryBadge.classList.add("badge-failed");
+      const err = document.createElement("div");
+      err.className = "notice-banner notice-error";
+      err.textContent = report.error;
+      els.preflightAsyncResults.appendChild(err);
+      return;
+    }
+
+    const summary = `${report.passed_count} passed / ${report.failed_count} failed / ${report.skipped_count} blocked (${(report.total_duration_ms || 0).toFixed(1)} ms)`;
+    els.preflightAsyncSummaryBadge.textContent = summary;
+    els.preflightAsyncSummaryBadge.classList.add(report.completed ? "badge-running" : "badge-failed");
+
+    for (const ev of report.events || []) {
+      els.preflightAsyncResults.appendChild(buildPreflightEventCard(ev, true));
+    }
+  }
+
+  async function runSingleTargetTest() {
+    if (state.preflightBusy) return;
+    state.preflightBusy = true;
+    state.singleTargetTestReport = { busy: true };
+    renderSingleTargetTestResult();
+    if (els.cfgTestRequestBtn) els.cfgTestRequestBtn.disabled = true;
+
+    try {
+      const resp = await apiFetch("/api/preflight/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          config: readFormConfig(),
+          target: { mode: "single_event", phase: "single_target" },
+          include_auth: true,
+          reuse_preview_token: true,
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok && !Array.isArray(data.events)) {
+        state.singleTargetTestReport = {
+          error: data.error || `Pre-flight test failed (${resp.status})`,
+        };
+      } else {
+        state.singleTargetTestReport = data;
+      }
+    } catch (err) {
+      state.singleTargetTestReport = { error: `Pre-flight test failed: ${err.message}` };
+    } finally {
+      state.preflightBusy = false;
+      if (els.cfgTestRequestBtn) els.cfgTestRequestBtn.disabled = false;
+      renderSingleTargetTestResult();
+    }
+  }
+
+  async function runSingleStepTest(step, includeAuth = true) {
+    if (!step || state.preflightBusy) return;
+    state.preflightBusy = true;
+    state.stepTestReports[step.id] = { busy: true };
+    renderSelectedStepTestResult();
+    if (els.stepTestEventBtn) els.stepTestEventBtn.disabled = true;
+
+    try {
+      const phase = step.phase || "iteration";
+      const resp = await apiFetch("/api/preflight/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          config: readFormConfig(),
+          target: { mode: "single_event", phase, step_id: step.id },
+          include_auth: Boolean(includeAuth),
+          reuse_preview_token: true,
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok && !Array.isArray(data.events)) {
+        state.stepTestReports[step.id] = {
+          error: data.error || `Event test failed (${resp.status})`,
+        };
+      } else {
+        state.stepTestReports[step.id] = data;
+      }
+    } catch (err) {
+      state.stepTestReports[step.id] = { error: `Event test failed: ${err.message}` };
+    } finally {
+      state.preflightBusy = false;
+      if (els.stepTestEventBtn) els.stepTestEventBtn.disabled = false;
+      renderSelectedStepTestResult();
+      renderPipelineCards();
+    }
+  }
+
+  async function runPreflightAsync() {
+    if (state.preflightBusy) return;
+    state.preflightBusy = true;
+    state.preflightAsyncReport = null;
+    if (state.activeView !== "studio") {
+      setWorkspaceView("studio");
+    }
+    setStudioTab("review");
+    renderPreflightAsyncResults();
+    if (els.studioPreflightAsyncBtn) els.studioPreflightAsyncBtn.disabled = true;
+    if (els.studioRunPreflightAsyncBtn) els.studioRunPreflightAsyncBtn.disabled = true;
+
+    try {
+      const resp = await apiFetch("/api/preflight/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          config: readFormConfig(),
+          target: { mode: "all_events_async" },
+          include_auth: true,
+          reuse_preview_token: false,
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok && !Array.isArray(data.events)) {
+        state.preflightAsyncReport = {
+          error: data.error || `Async pre-flight failed (${resp.status})`,
+        };
+      } else {
+        state.preflightAsyncReport = data;
+      }
+    } catch (err) {
+      state.preflightAsyncReport = { error: `Async pre-flight failed: ${err.message}` };
+    } finally {
+      state.preflightBusy = false;
+      if (els.studioPreflightAsyncBtn) els.studioPreflightAsyncBtn.disabled = false;
+      if (els.studioRunPreflightAsyncBtn) els.studioRunPreflightAsyncBtn.disabled = false;
+      renderPreflightAsyncResults();
     }
   }
 
@@ -8910,6 +9300,23 @@
     }
     if (els.studioDryRunBtn) {
       els.studioDryRunBtn.addEventListener("click", runDryRunTrace);
+    }
+    if (els.studioPreflightAsyncBtn) {
+      els.studioPreflightAsyncBtn.addEventListener("click", runPreflightAsync);
+    }
+    if (els.studioRunPreflightAsyncBtn) {
+      els.studioRunPreflightAsyncBtn.addEventListener("click", runPreflightAsync);
+    }
+    if (els.cfgTestRequestBtn) {
+      els.cfgTestRequestBtn.addEventListener("click", runSingleTargetTest);
+    }
+    if (els.stepTestEventBtn) {
+      els.stepTestEventBtn.addEventListener("click", () => {
+        const step = getSelectedStep();
+        if (!step) return;
+        const includeAuth = els.stepTestIncludeAuth ? els.stepTestIncludeAuth.checked : true;
+        runSingleStepTest(step, includeAuth);
+      });
     }
     if (els.studioRunDryRunBtn) {
       els.studioRunDryRunBtn.addEventListener("click", runDryRunTrace);
