@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 <!-- Add user-facing release notes for upcoming changes here. Optionally add an HTML comment line with next-version: X.Y.Z. -->
 
+## [1.10.0] - 2026-12-31
+
+Release highlights: 1 feature update.
+
+### Features
+- **release**: Add macOS DMG packaging, installation steps, and automated release tagging (`7002381`)
+
 ## [1.9.0] - 2026-12-29
 
 `). -->
