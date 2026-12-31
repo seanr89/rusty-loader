@@ -1,75 +1,261 @@
-name: Release & Versioning
+name: macOS Release Build
 
 on:
   push:
-    branches:
-      - main
+    tags:
+      - 'v*'
+  workflow_call:
+    inputs:
+      tag_ref:
+        description: 'Git tag ref to checkout and release (e.g. v1.10.0)'
+        required: false
+        type: string
   workflow_dispatch:
     inputs:
-      version:
-        description: Optional explicit SemVer target (e.g. 1.0.0)
+      tag_ref:
+        description: 'Git tag or ref to checkout (e.g. v1.10.0); defaults to current branch'
         required: false
-        default: ""
         type: string
-
-permissions:
-  contents: write
+      publish_release:
+        description: 'Create/update the GitHub Release (off = build & upload artifact only)'
+        required: false
+        default: false
+        type: boolean
 
 jobs:
-  release:
-    name: Automated Semantic Version & Changelog Release
-    runs-on: ubuntu-latest
-    # Skip automated release commits to prevent infinite CI loops
-    if: "!startsWith(github.event.head_commit.message, 'chore(release):')"
+  release-macos:
+    name: macOS Apple Silicon DMG
+    permissions:
+      contents: write
+    runs-on: macos-latest
     steps:
-      - name: Checkout repository with full history
+      - name: Checkout repository
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.tag_ref || github.ref }}
           fetch-depth: 0
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
 
-      - name: Determine next semantic version and generate changelog
-        id: semver
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          INPUT_VERSION: ${{ inputs.version || '' }}
+      - name: Cache Rust dependencies
+        uses: swatinem/rust-cache@v2
+
+      - name: Resolve release metadata
+        id: meta
         shell: bash
+        env:
+          INPUT_TAG_REF: ${{ inputs.tag_ref || '' }}
+          INPUT_PUBLISH: ${{ inputs.publish_release }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          args=(
-            --apply
-            --enrich-gh
-            --release-notes-out /tmp/release_notes.md
-            --github-output "$GITHUB_OUTPUT"
-          )
-          if [[ -n "${INPUT_VERSION}" ]]; then
-            args+=(--version "${INPUT_VERSION}")
+          VERSION="$(awk -F'"' '/^\[package\]/{p=1; next} /^\[/{p=0} p && /^version[[:space:]]*=/{print $2; exit}' Cargo.toml)"
+          if [[ -z "$VERSION" ]]; then
+            echo "::error::Could not determine version from Cargo.toml."
+            exit 1
           fi
-          python3 scripts/generate_changelog.py "${args[@]}"
 
-      - name: Update Cargo.lock and verify build & tests
-        if: steps.semver.outputs.should_release == 'true'
-        run: |
-          cargo check
-          cargo test --all-targets
+          if [[ "$INPUT_TAG_REF" == v* ]]; then
+            TAG="$INPUT_TAG_REF"
+          elif [[ "$REF_TYPE" == "tag" && "$REF_NAME" == v* ]]; then
+            TAG="$REF_NAME"
+          else
+            TAG="v${VERSION}"
+          fi
 
-      - name: Commit version bump, tag release, and push to main
-        if: steps.semver.outputs.should_release == 'true'
+          if [[ "$EVENT_NAME" != "workflow_dispatch" || "$INPUT_PUBLISH" == "true" ]]; then
+            SHOULD_PUBLISH="true"
+          else
+            SHOULD_PUBLISH="false"
+          fi
+
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "should_publish=${SHOULD_PUBLISH}" >> "$GITHUB_OUTPUT"
+
+      - name: Configure optional Apple code signing & notarization
+        id: signing
+        shell: bash
+        env:
+          RAW_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          RAW_APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          RAW_APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          RAW_APPLE_ID: ${{ secrets.APPLE_ID }}
+          RAW_APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          RAW_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Cargo.toml Cargo.lock CHANGELOG.md
-          git commit -m "chore(release): v${{ steps.semver.outputs.next_version }} [skip ci]"
-          git tag -a "${{ steps.semver.outputs.tag }}" -m "Release ${{ steps.semver.outputs.tag }}"
-          git push origin HEAD:main --follow-tags
+          set -euo pipefail
+
+          TRIMMED_CERT="$(printf '%s' "${RAW_APPLE_CERTIFICATE:-}" | tr -d '[:space:]')"
+          if [[ -z "$TRIMMED_CERT" ]]; then
+            echo "::notice::APPLE_CERTIFICATE is not set; proceeding with ad-hoc signed macOS DMG build."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "notarize=false" >> "$GITHUB_OUTPUT"
+            echo "codesign_identity=-" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if ! printf '%s' "$TRIMMED_CERT" | base64 --decode >/dev/null 2>&1; then
+            echo "::error::APPLE_CERTIFICATE is set but is not valid base64-encoded data. Re-export your Developer ID .p12 certificate and base64-encode it cleanly."
+            exit 1
+          fi
+
+          if [[ -z "${RAW_APPLE_CERTIFICATE_PASSWORD:-}" ]]; then
+            echo "::error::APPLE_CERTIFICATE is set but APPLE_CERTIFICATE_PASSWORD is empty. Set APPLE_CERTIFICATE_PASSWORD to the password used when exporting the .p12 certificate."
+            exit 1
+          fi
+
+          CERT_PATH="${RUNNER_TEMP}/apple-cert.p12"
+          KEYCHAIN_PATH="${RUNNER_TEMP}/build-signing.keychain-db"
+          KEYCHAIN_PASS="$(openssl rand -hex 24)"
+
+          printf '%s' "$TRIMMED_CERT" | base64 --decode > "$CERT_PATH"
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" \
+            -P "$RAW_APPLE_CERTIFICATE_PASSWORD" \
+            -A \
+            -t cert \
+            -f pkcs12 \
+            -k "$KEYCHAIN_PATH"
+          security set-key-partition-list \
+            -S apple-tool:,apple:,codesign: \
+            -s \
+            -k "$KEYCHAIN_PASS" \
+            "$KEYCHAIN_PATH" >/dev/null
+          security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
+
+          IDENTITY="${RAW_APPLE_SIGNING_IDENTITY:-}"
+          if [[ -z "$IDENTITY" ]]; then
+            IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | awk -F'"' '/Developer ID Application:/{print $2; exit}')"
+          fi
+          if [[ -z "$IDENTITY" ]]; then
+            echo "::error::No 'Developer ID Application:' signing identity found in imported certificate. Set APPLE_SIGNING_IDENTITY explicitly or verify the .p12 contents."
+            exit 1
+          fi
+
+          echo "KEYCHAIN_PATH=${KEYCHAIN_PATH}" >> "$GITHUB_ENV"
+          echo "CERT_PATH=${CERT_PATH}" >> "$GITHUB_ENV"
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+          echo "codesign_identity=${IDENTITY}" >> "$GITHUB_OUTPUT"
+
+          if [[ -n "${RAW_APPLE_ID:-}" && -n "${RAW_APPLE_PASSWORD:-}" && -n "${RAW_APPLE_TEAM_ID:-}" ]]; then
+            echo "notarize=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Apple notarization secrets (APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID) are incomplete; skipping notarization."
+            echo "notarize=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build release binary (aarch64-apple-darwin)
+        run: cargo build --release --target aarch64-apple-darwin
+
+      - name: Package macOS app bundle & Apple Silicon DMG
+        shell: bash
+        env:
+          BINARY_PATH: target/aarch64-apple-darwin/release/rusty-loader
+          BUNDLE_DIR: target/aarch64-apple-darwin/release/bundle
+          DMG_DIR: dist-dmg
+          TARGET_ARCH: aarch64
+          VERSION: ${{ steps.meta.outputs.version }}
+          CODESIGN_IDENTITY: ${{ steps.signing.outputs.codesign_identity }}
+        run: |
+          set -euo pipefail
+          ./scripts/macos_bundle.sh bundle
+          ./scripts/macos_bundle.sh dmg
+          ls -lh dist-dmg/
+
+      - name: Notarize & staple DMG
+        if: steps.signing.outputs.signed == 'true' && steps.signing.outputs.notarize == 'true'
+        shell: bash
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          for dmg in dist-dmg/*.dmg; do
+            xcrun notarytool submit "$dmg" \
+              --apple-id "$APPLE_ID" \
+              --password "$APPLE_PASSWORD" \
+              --team-id "$APPLE_TEAM_ID" \
+              --wait
+            xcrun stapler staple "$dmg"
+          done
+          (
+            cd dist-dmg
+            for file in *.dmg; do
+              shasum -a 256 "$file" > "${file}.sha256"
+              shasum -a 256 -c "${file}.sha256"
+            done
+          )
+
+      - name: Clean up temporary keychain
+        if: always() && steps.signing.outputs.signed == 'true'
+        shell: bash
+        run: |
+          if [[ -n "${KEYCHAIN_PATH:-}" ]]; then
+            security delete-keychain "$KEYCHAIN_PATH" || true
+          fi
+          if [[ -n "${CERT_PATH:-}" ]]; then
+            rm -f "$CERT_PATH"
+          fi
+
+      - name: Upload macOS DMG workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Rusty-Loader-macOS-arm64-DMG
+          path: dist-dmg/
+          if-no-files-found: error
 
       - name: Publish GitHub Release
-        if: steps.semver.outputs.should_release == 'true'
+        if: steps.meta.outputs.should_publish == 'true'
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          TAG: ${{ steps.meta.outputs.tag }}
         run: |
-          gh release create "${{ steps.semver.outputs.tag }}" \
-            --title "rusty-loader ${{ steps.semver.outputs.tag }}" \
-            --notes-file /tmp/release_notes.md
+          set -euo pipefail
+
+          CHANGELOG_NOTES="$(python3 scripts/generate_changelog.py --extract-version "${VERSION}" 2>/dev/null || true)"
+          if [[ -z "${CHANGELOG_NOTES}" ]]; then
+            CHANGELOG_NOTES="Release ${TAG}."
+          fi
+
+          PREV_TAG="$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | awk -v cur="${TAG}" '$0 != cur {print; exit}')"
+
+          cat > /tmp/release_body.md <<EOF
+          ### macOS Installation & Updating (Apple Silicon)
+          1. Download the Apple Silicon (\`aarch64\` / M1–M4) \`.dmg\` below (\`Rusty-Loader_${VERSION}_aarch64.dmg\`).
+          2. Open the \`.dmg\` and drag **rusty-loader.app** into **Applications** (choose **Replace** when updating an existing installation).
+          3. Optional: verify the download with \`shasum -a 256 -c Rusty-Loader_*.dmg.sha256\`.
+
+          > **Unsigned build note:** If macOS Gatekeeper blocks the first launch because signing/notarization secrets are not configured, right-click **rusty-loader.app** → **Open**, or run:
+          > \`\`\`bash
+          > xattr -cr /Applications/rusty-loader.app
+          > \`\`\`
+
+          ${CHANGELOG_NOTES}
+          EOF
+
+          if [[ -n "${PREV_TAG}" ]]; then
+            printf '\n**Full Changelog**: https://github.com/%s/compare/%s...%s\n' \
+              "${GITHUB_REPOSITORY}" "${PREV_TAG}" "${TAG}" >> /tmp/release_body.md
+          fi
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release edit "${TAG}" \
+              --title "Rusty Loader ${TAG}" \
+              --notes-file /tmp/release_body.md
+            gh release upload "${TAG}" dist-dmg/*.dmg dist-dmg/*.dmg.sha256 --clobber
+          else
+            gh release create "${TAG}" dist-dmg/*.dmg dist-dmg/*.dmg.sha256 \
+              --title "Rusty Loader ${TAG}" \
+              --notes-file /tmp/release_body.md
+          fi

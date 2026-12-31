@@ -1,0 +1,104 @@
+name: Automated Versioning & Changelog
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: 'SemVer bump level (auto detects from Conventional Commits)'
+        required: false
+        default: 'auto'
+        type: choice
+        options:
+          - auto
+          - patch
+          - minor
+          - major
+      version:
+        description: 'Explicit SemVer target override (e.g. 2.0.0)'
+        required: false
+        default: ""
+        type: string
+
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Automated Semantic Version & Changelog
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (!startsWith(github.event.head_commit.message, 'chore(release):') &&
+       !contains(github.event.head_commit.message, '[skip ci]'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      should_release: ${{ steps.semver.outputs.should_release }}
+      version: ${{ steps.semver.outputs.next_version }}
+      tag: ${{ steps.semver.outputs.tag }}
+
+    steps:
+      - name: Checkout repository with full history
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: swatinem/rust-cache@v2
+
+      - name: Determine next semantic version and generate changelog
+        id: semver
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_VERSION: ${{ inputs.version || '' }}
+          INPUT_BUMP: ${{ inputs.bump || 'auto' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=(
+            --apply
+            --enrich-gh
+            --github-output "$GITHUB_OUTPUT"
+          )
+          if [[ -n "${INPUT_VERSION}" ]]; then
+            args+=(--version "${INPUT_VERSION}")
+          elif [[ -n "${INPUT_BUMP}" && "${INPUT_BUMP}" != "auto" ]]; then
+            args+=(--bump "${INPUT_BUMP}")
+          fi
+          python3 scripts/generate_changelog.py "${args[@]}"
+
+      - name: Update Cargo.lock and verify build & tests
+        if: steps.semver.outputs.should_release == 'true'
+        run: |
+          cargo check
+          cargo test --all-targets
+          python3 -m unittest discover -s scripts -p "test_*.py" -v
+
+      - name: Commit version bump, tag release, and push to main
+        if: steps.semver.outputs.should_release == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Cargo.toml Cargo.lock CHANGELOG.md
+          git commit -m "chore(release): ${{ steps.semver.outputs.tag }} [skip ci]"
+          git tag -a "${{ steps.semver.outputs.tag }}" -m "Release ${{ steps.semver.outputs.tag }}"
+          git push origin HEAD:main
+          git push origin "refs/tags/${{ steps.semver.outputs.tag }}"
+
+  release:
+    needs: version
+    if: needs.version.outputs.should_release == 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml
+    with:
+      tag_ref: ${{ needs.version.outputs.tag }}
+    secrets: inherit

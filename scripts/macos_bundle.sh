@@ -20,6 +20,9 @@ BUNDLE_ID="${BUNDLE_ID:-com.seanr89.rusty-loader}"
 CODESIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
 BINARY_PATH="${BINARY_PATH:-$ROOT_DIR/target/release/rusty-loader}"
 BUNDLE_DIR="${BUNDLE_DIR:-$ROOT_DIR/target/release/bundle}"
+DMG_DIR="${DMG_DIR:-${BUNDLE_DIR}/dmg}"
+RELAUNCH="${RELAUNCH:-0}"
+APP_DIR_EXPLICIT="${APP_DIR_EXPLICIT:-0}"
 
 if [[ -z "${VERSION:-}" ]]; then
   if [[ -f "$ROOT_DIR/Cargo.toml" ]]; then
@@ -31,6 +34,17 @@ if [[ -z "${VERSION:-}" ]]; then
   echo "Error: VERSION could not be determined from environment or Cargo.toml." >&2
   exit 1
 fi
+
+if [[ -z "${TARGET_ARCH:-}" ]]; then
+  RAW_ARCH="$(uname -m)"
+  if [[ "$RAW_ARCH" == "arm64" ]]; then
+    TARGET_ARCH="aarch64"
+  else
+    TARGET_ARCH="$RAW_ARCH"
+  fi
+fi
+
+DMG_NAME="${DMG_NAME:-Rusty-Loader_${VERSION}_${TARGET_ARCH}.dmg}"
 
 PLIST_TEMPLATE="$ROOT_DIR/packaging/macos/Info.plist.template"
 LAUNCHER_TEMPLATE="$ROOT_DIR/packaging/macos/launcher.sh.template"
@@ -86,13 +100,38 @@ stop_running_app() {
   fi
 }
 
+resolve_existing_app_dir() {
+  if [[ "$APP_DIR_EXPLICIT" == "1" ]]; then
+    INSTALLED_APP_PATH="${APP_DIR}/${APP_NAME}.app"
+    return 0
+  fi
+
+  if [[ -d "${APP_DIR}/${APP_NAME}.app" ]]; then
+    INSTALLED_APP_PATH="${APP_DIR}/${APP_NAME}.app"
+  elif [[ -d "${HOME}/Applications/${APP_NAME}.app" ]]; then
+    APP_DIR="${HOME}/Applications"
+    INSTALLED_APP_PATH="${APP_DIR}/${APP_NAME}.app"
+  elif [[ -d "/Applications/${APP_NAME}.app" ]]; then
+    APP_DIR="/Applications"
+    INSTALLED_APP_PATH="${APP_DIR}/${APP_NAME}.app"
+  else
+    INSTALLED_APP_PATH="${APP_DIR}/${APP_NAME}.app"
+  fi
+}
+
 sign_bundle() {
   local app_path="$1"
   local bin_in_bundle="${app_path}/Contents/MacOS/${APP_NAME}"
 
-  codesign --force --sign "$CODESIGN_IDENTITY" "$bin_in_bundle"
-  codesign --force --deep --sign "$CODESIGN_IDENTITY" "$app_path"
-  codesign --verify --deep --strict "$app_path"
+  if [[ "$CODESIGN_IDENTITY" == "-" ]]; then
+    codesign --force --sign "$CODESIGN_IDENTITY" "$bin_in_bundle"
+    codesign --force --deep --sign "$CODESIGN_IDENTITY" "$app_path"
+    codesign --verify --deep --strict "$app_path"
+  else
+    codesign --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$bin_in_bundle"
+    codesign --force --deep --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$app_path"
+    codesign --verify --deep --strict --verbose=2 "$app_path"
+  fi
 }
 
 refresh_launch_services() {
@@ -217,7 +256,64 @@ cmd_bundle() {
   echo "Packaged macOS app bundle: ${BUNDLE_APP_PATH} (v${VERSION})"
 }
 
+cmd_dmg() {
+  if [[ ! -d "$BUNDLE_APP_PATH" ]]; then
+    echo "Error: Bundled app not found at '${BUNDLE_APP_PATH}'. Run 'make macos-bundle' first." >&2
+    exit 1
+  fi
+
+  local dmg_staging
+  dmg_staging="$(mktemp -d)"
+  trap 'rm -rf "'"$dmg_staging"'"; trap - RETURN' RETURN
+
+  ditto "$BUNDLE_APP_PATH" "${dmg_staging}/${APP_NAME}.app"
+  ln -s /Applications "${dmg_staging}/Applications"
+
+  mkdir -p "$DMG_DIR"
+  local dmg_path="${DMG_DIR}/${DMG_NAME}"
+  local sha_path="${dmg_path}.sha256"
+  rm -f "$dmg_path" "$sha_path"
+
+  local attempt=1
+  local max_attempts=3
+  local created=false
+  while [[ $attempt -le $max_attempts ]]; do
+    if hdiutil create \
+      -volname "${APP_DISPLAY_NAME} ${VERSION}" \
+      -srcfolder "$dmg_staging" \
+      -ov \
+      -format UDZO \
+      "$dmg_path"; then
+      created=true
+      break
+    fi
+    echo "Warning: hdiutil create failed on attempt ${attempt}/${max_attempts}; retrying..." >&2
+    sleep 2
+    attempt=$((attempt + 1))
+  done
+
+  if [[ "$created" != "true" ]]; then
+    echo "Error: Failed to create DMG '${dmg_path}' after ${max_attempts} attempts." >&2
+    exit 1
+  fi
+
+  if [[ "$CODESIGN_IDENTITY" != "-" ]]; then
+    codesign --force --timestamp --sign "$CODESIGN_IDENTITY" "$dmg_path"
+    codesign --verify --verbose=2 "$dmg_path"
+  fi
+
+  (
+    cd "$DMG_DIR"
+    shasum -a 256 "$DMG_NAME" > "${DMG_NAME}.sha256"
+    shasum -a 256 -c "${DMG_NAME}.sha256"
+  )
+
+  echo "Created macOS DMG: ${dmg_path}"
+  echo "Created SHA-256 checksum: ${sha_path}"
+}
+
 cmd_check_installed() {
+  resolve_existing_app_dir
   if [[ ! -d "$INSTALLED_APP_PATH" ]]; then
     echo "Error: ${INSTALLED_APP_PATH} is not installed." >&2
     echo "Run 'make macos-install APP_DIR=${APP_DIR}' first." >&2
@@ -246,6 +342,7 @@ cmd_install() {
 }
 
 cmd_update() {
+  resolve_existing_app_dir
   cmd_check_installed
 
   if [[ ! -d "$BUNDLE_APP_PATH" ]]; then
@@ -264,6 +361,26 @@ cmd_update() {
   local new_version
   new_version="$(read_bundle_version "$INSTALLED_APP_PATH")"
   echo "Updated ${INSTALLED_APP_PATH}: v${old_version} -> v${new_version} (signed with identity '${CODESIGN_IDENTITY}')"
+
+  if [[ "$RELAUNCH" == "1" || "$RELAUNCH" == "true" ]]; then
+    echo "Launching ${INSTALLED_APP_PATH}..."
+    open "$INSTALLED_APP_PATH"
+  fi
+}
+
+cmd_run() {
+  resolve_existing_app_dir
+  if [[ -d "$INSTALLED_APP_PATH" ]]; then
+    echo "Launching ${INSTALLED_APP_PATH}..."
+    open "$INSTALLED_APP_PATH"
+  elif [[ -d "$BUNDLE_APP_PATH" ]]; then
+    echo "Launching ${BUNDLE_APP_PATH}..."
+    open "$BUNDLE_APP_PATH"
+  else
+    echo "Error: ${APP_NAME}.app not found in '${APP_DIR}' or '${BUNDLE_APP_PATH}'." >&2
+    echo "Run 'make macos-install' or 'make macos-bundle' first." >&2
+    exit 1
+  fi
 }
 
 cmd_uninstall() {
@@ -280,7 +397,7 @@ cmd_uninstall() {
 
 usage() {
   cat <<EOF
-Usage: $(basename "$0") <bundle|check-installed|install|update|uninstall>
+Usage: $(basename "$0") <bundle|dmg|check-installed|install|update|uninstall|run>
 EOF
 }
 
@@ -288,6 +405,9 @@ SUBCOMMAND="${1:-}"
 case "$SUBCOMMAND" in
   bundle)
     cmd_bundle
+    ;;
+  dmg)
+    cmd_dmg
     ;;
   check-installed)
     cmd_check_installed
@@ -300,6 +420,9 @@ case "$SUBCOMMAND" in
     ;;
   uninstall)
     cmd_uninstall
+    ;;
+  run)
+    cmd_run
     ;;
   *)
     usage >&2

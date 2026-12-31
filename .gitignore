@@ -27,3 +27,6 @@ rustc-ice-*.txt
 # Python bytecode caches (scripts/generate_changelog.py & tests)
 __pycache__/
 *.py[cod]
+
+# Staged macOS DMG release artifacts
+dist-dmg/
