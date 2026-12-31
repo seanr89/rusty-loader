@@ -54,8 +54,8 @@ CATEGORY_ALIASES: Dict[str, str] = {
 
 UNRELEASED_TEMPLATE = (
     "## [Unreleased]\n\n"
-    "<!-- Add user-facing release notes for upcoming changes here "
-    "(optional `<!-- next-version: X.Y.Z -->`). -->\n\n"
+    "<!-- Add user-facing release notes for upcoming changes here. "
+    "Optionally add an HTML comment line with next-version: X.Y.Z. -->\n\n"
 )
 
 CHANGELOG_HEADER = (
@@ -192,7 +192,7 @@ def parse_git_records(raw_log: str) -> List[Tuple[str, str, str]]:
         sha = parts[0].strip()
         subject = parts[1].strip()
         body = parts[2].strip() if len(parts) > 2 else ""
-        if subject.startswith("chore(release):"):
+        if subject.startswith("chore(release):") or "[skip ci]" in subject:
             continue
         commits.append((sha, subject, body))
     return commits
@@ -236,7 +236,11 @@ def parse_commits(
 
     for sha, subject, body in commits:
         short_sha = sha[:7]
-        if subject.startswith("Merge pull request") or subject.startswith("Merge branch "):
+        if (
+            subject.startswith("Merge pull request")
+            or subject.startswith("Merge branch ")
+            or subject.startswith("Merge remote-tracking branch")
+        ):
             continue
 
         bump_level = max(bump_level, 1)
@@ -335,15 +339,40 @@ def merge_and_deduplicate(
     return {k: v for k, v in merged.items() if v}
 
 
+def extract_release_section(changelog_text: str, version: str) -> Optional[str]:
+    clean_ver = version.strip().lstrip("v")
+    escaped = re.escape(clean_ver)
+    heading_re = re.compile(rf"(?m)^##\s+\[?v?{escaped}\]?(?:\s|\(|$)")
+    match = heading_re.search(changelog_text)
+    if not match:
+        return None
+    next_h2 = NEXT_H2_RE.search(changelog_text, pos=match.end())
+    section_end = next_h2.start() if next_h2 else len(changelog_text)
+    return changelog_text[match.start() : section_end].strip() + "\n"
+
+
 def compute_next_version(
     current_ver: Tuple[int, int, int],
     unreleased_target: Optional[str],
     merged_categories: Dict[str, List[str]],
     commit_bump_level: int,
     explicit_version: Optional[str] = None,
+    explicit_bump: Optional[str] = None,
 ) -> Tuple[int, int, int]:
     if explicit_version:
         return parse_semver(explicit_version)
+
+    if explicit_bump and explicit_bump != "auto":
+        major, minor, patch = current_ver
+        if explicit_bump == "major":
+            return (major + 1, 0, 0)
+        if explicit_bump == "minor":
+            return (major, minor + 1, 0)
+        if explicit_bump == "patch":
+            return (major, minor, patch + 1)
+        raise ValueError(
+            f"Invalid bump level '{explicit_bump}'; expected auto, patch, minor, or major"
+        )
 
     if unreleased_target:
         target_tuple = parse_semver(unreleased_target)
@@ -479,6 +508,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         help="Explicit release SemVer version (e.g., 1.0.0).",
     )
     parser.add_argument(
+        "--bump",
+        choices=["auto", "patch", "minor", "major"],
+        default="auto",
+        help="SemVer bump level override (defaults to auto-detection from commits and notes).",
+    )
+    parser.add_argument(
+        "--extract-version",
+        default=None,
+        help="Extract a single version section from CHANGELOG.md and exit.",
+    )
+    parser.add_argument(
         "--since",
         default=None,
         help="Git ref/tag start boundary (defaults to latest v*.*.* tag).",
@@ -512,6 +552,24 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parser.parse_args(argv)
     repo_root = pathlib.Path(args.repo_root).resolve()
 
+    changelog_path = repo_root / "CHANGELOG.md"
+    existing_changelog = (
+        changelog_path.read_text(encoding="utf-8") if changelog_path.exists() else ""
+    )
+
+    if args.extract_version:
+        section = extract_release_section(existing_changelog, args.extract_version)
+        if section is None:
+            print(
+                f"Error: Version '{args.extract_version}' not found in {changelog_path}",
+                file=sys.stderr,
+            )
+            return 1
+        if args.release_notes_out:
+            pathlib.Path(args.release_notes_out).write_text(section, encoding="utf-8")
+        print(section, end="")
+        return 0
+
     cargo_path = repo_root / "Cargo.toml"
     if not cargo_path.exists():
         print(f"Error: Cargo.toml not found at {cargo_path}", file=sys.stderr)
@@ -521,10 +579,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     current_ver = read_cargo_version(cargo_text)
     current_version_str = format_semver(current_ver)
 
-    changelog_path = repo_root / "CHANGELOG.md"
-    existing_changelog = (
-        changelog_path.read_text(encoding="utf-8") if changelog_path.exists() else ""
-    )
     unreleased_target, unreleased_summary, unreleased_cats, _ = parse_unreleased_section(
         existing_changelog
     )
@@ -544,7 +598,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     merged_cats = merge_and_deduplicate(unreleased_cats, commit_cats)
 
-    if not commits and not merged_cats and not unreleased_summary:
+    has_manual_override = bool(args.explicit_version) or (args.bump != "auto")
+    if not commits and not merged_cats and not unreleased_summary and not has_manual_override:
         print("No releasable commits or Unreleased notes since last tag.")
         write_github_output(args.github_output, {"should_release": "false"})
         return 0
@@ -555,6 +610,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         merged_categories=merged_cats,
         commit_bump_level=commit_bump_level,
         explicit_version=args.explicit_version,
+        explicit_bump=args.bump,
     )
     next_version = format_semver(next_ver_tuple)
     date_str = args.date or datetime.date.today().isoformat()

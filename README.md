@@ -85,6 +85,29 @@ High-performance, concurrent command-line HTTP/REST API load testing tool writte
 
 ## Installation & Build
 
+### Download & Install (macOS Release DMG)
+
+Pre-built **Apple Silicon (`aarch64` / M1–M4) macOS `.dmg`** installers are produced by the [macOS Release Build](.github/workflows/release.yml) GitHub Actions workflow:
+
+- **From GitHub Releases (recommended):** Open the latest release on the repository's **Releases** page and download `Rusty-Loader_<version>_aarch64.dmg` (and optionally its `.sha256` checksum).
+- **From GitHub Actions artifacts (manual / pre-release builds):** Run **macOS Release Build** via `workflow_dispatch` and download the `Rusty-Loader-macOS-arm64-DMG` workflow artifact.
+
+> **Note:** CI builds and publishes Apple Silicon (`aarch64-apple-darwin`) `.dmg` installers.
+
+#### Installing or Updating on Another Mac
+
+1. Download `Rusty-Loader_<version>_aarch64.dmg` (and optionally verify it):
+   ```bash
+   shasum -a 256 -c Rusty-Loader_*.dmg.sha256
+   ```
+2. Open the `.dmg` and drag **rusty-loader.app** into **Applications** (choose **Replace** when updating an existing installation).
+3. **Unsigned build note:** Until Apple code-signing and notarization secrets are configured in the repository, macOS Gatekeeper may block the first launch. Right-click **rusty-loader.app** → **Open**, or clear the quarantine attribute:
+   ```bash
+   xattr -cr /Applications/rusty-loader.app
+   ```
+
+> **Maintainer note (code signing & notarization):** `.github/workflows/release.yml` automatically uses the following optional GitHub Actions secrets when present and falls back to ad-hoc signed builds when omitted: `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, and `APPLE_TEAM_ID`.
+
 ### Prerequisites
 - **Rust:** `1.75+` (2021 edition) and Cargo
 
@@ -115,11 +138,21 @@ make macos-icon
 # Build and assemble target/release/bundle/rusty-loader.app
 make macos-bundle
 
+# Build signed .app and create target/release/bundle/dmg/Rusty-Loader_<version>_<arch>.dmg + .sha256
+make macos-dmg
+
 # Install signed rusty-loader.app into /Applications (requires write access or sudo)
 make macos-install
 
 # Rebuild, stop any running instance, atomically replace, re-sign, and refresh LaunchServices
+# (auto-detects an existing rusty-loader.app in ~/Applications or /Applications unless APP_DIR is set)
 make macos-update
+
+# Update and relaunch automatically after replacing the bundle
+make macos-update RELAUNCH=1
+
+# Launch the installed or bundled rusty-loader.app
+make macos-run
 
 # Remove rusty-loader.app from APP_DIR
 make macos-uninstall
@@ -317,7 +350,7 @@ rusty-loader --ui-serve --gui-open
 - **History & Configurations Workspace:** Switch to **History & Configurations** in the top bar (`--desktop`, `--ui-serve`, and read-only `--gui`) to browse persisted run statuses (**Completed**, **Stopped**, **Failed**) saved with `0600` atomic writes alongside `presets.json` in `run_history.json`, filter/search runs, inspect or compare any two runs, export **JSON** / **CSV** / **PDF** reports for any historical run (including runs restored across restarts), promote recent configurations into saved presets, and delete individual items or bulk-clear run history / recent configurations with inline confirmation without affecting active runs.
 - **Multi-Run Telemetry & Clear View:** Start and gracefully stop sequential runs (`Cmd+Enter` / `Cmd+.`) while streaming real-time KPIs, Canvas 2D charts (throughput/VUs, windowed HDR latency percentiles, status/error classes), per-step & journey completion tables, and cumulative HDR summaries. Use the **KPI Refresh** selector (**Live** / **5s** / **10s**, persisted in `localStorage`) to control how often **Live Throughput** and **Window Latency (p50 / p95 / p99)** update without altering `250ms` chart or export fidelity, and click **Clear View** on the Live Monitor toolbar to return the telemetry view to an idle state without deleting saved configurations or run history.
 - **Offline About & Filterable Changelog:** Click **About** in the header (available across `--desktop`, `--ui-serve`, and `--gui`) to view the installed version, runtime platform metadata, highlighted release notes, and the full embedded changelog (`CHANGELOG.md`) with category, release, scope, `#issue`, and keyword filtering—or run `rusty-loader --changelog` in the CLI.
-- **Release & Changelog Workflow:** Curate user-facing notes under `## [Unreleased]` in `CHANGELOG.md` and run `make changelog-preview` (or `python3 scripts/generate_changelog.py --preview`) to preview the next SemVer bump and deduplicated release notes, `make changelog-update` to promote entries locally, and `make changelog-test` to run generator unit tests. On merge to `main`, `.github/workflows/release.yml` automatically promotes `## [Unreleased]` + commits, bumps `Cargo.toml`, tags the release, and publishes GitHub Release notes.
+- **Release & Changelog Workflow:** Curate user-facing notes under `## [Unreleased]` in `CHANGELOG.md` and run `make changelog-preview` (or `python3 scripts/generate_changelog.py --preview`) to preview the next SemVer bump and deduplicated release notes, `make changelog-update` to promote entries locally, and `make changelog-test` to run generator unit tests. On merge to `main`, `.github/workflows/version.yml` automatically promotes `## [Unreleased]` + commits, bumps `Cargo.toml`, tags the release (`vX.Y.Z`), and invokes `.github/workflows/release.yml` to build the Apple Silicon `.dmg` + SHA-256 checksum and publish the GitHub Release.
 
 ---
 

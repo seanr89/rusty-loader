@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-<!-- Add user-facing release notes for upcoming changes here (optional `<!-- next-version: X.Y.Z -->`). -->
+<!-- Add user-facing release notes for upcoming changes here. Optionally add an HTML comment line with next-version: X.Y.Z. -->
 
 ## [1.9.0] - 2026-12-29
 
